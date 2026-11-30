@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Plus, Search, MapPin, Landmark, LandPlot, IndianRupee, Wallet, Layers, ArrowUpRight } from 'lucide-react'
+import { Plus, Search, MapPin, Landmark, LandPlot, IndianRupee, Wallet, Layers, ArrowUpRight, SlidersHorizontal, X } from 'lucide-react'
+import SearchSelect from '../common/SearchSelect'
 import { StatCard, EmptyState, LoadingBlock, ErrorBlock, btnPrimary, inputCls } from '../common/PageKit'
 import { useAuth } from '../../context/AuthContext'
 import { listProjects } from '../../lib/landApi'
@@ -35,14 +36,61 @@ export default function LandProjectsPage({ onShowToast }) {
   const canEdit = can('landrecords', 'edit')
   const { data, loading, error, reload } = useAsync(() => listProjects(), [])
   const [query, setQuery] = useState('')
-  const [status, setStatus] = useState('')
   const [formOpen, setFormOpen] = useState(false)
+  const [showFilters, setShowFilters] = useState(false)
+  // Every filter follows a field of the "Add project" form
+  const EMPTY = { status: '', district: '', taluk: '', village: '', landowner: '', vendor: '', broker: '', unit: '', plots: '', priceMin: '', priceMax: '', areaMin: '', areaMax: '', regFrom: '', regTo: '' }
+  const [fl, setFl] = useState(EMPTY)
+  const setF = (k) => (v) => setFl((x) => ({ ...x, [k]: v ?? '' }))
 
   const projects = useMemo(() => data?.projects || [], [data])
+  const options = useMemo(() => {
+    const uniq = (get) => [...new Set(projects.flatMap((p) => [].concat(get(p) || [])).filter(Boolean))].sort((a, b) => String(a).localeCompare(String(b)))
+    const opt = (list) => list.map((v) => ({ value: v, label: v }))
+    return {
+      status: opt(PROJECT_STATUSES),
+      district: opt(uniq((p) => p.district)),
+      taluk: opt(uniq((p) => p.taluk)),
+      village: opt(uniq((p) => p.village)),
+      landowner: opt(uniq((p) => p.landownerName)),
+      vendor: opt(uniq((p) => p.vendorName)),
+      broker: opt(uniq((p) => p.brokerNames)),
+      unit: opt(uniq((p) => p.areaUnit)),
+    }
+  }, [projects])
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
-    return projects.filter((p) => (!status || p.status === status) && (!q || `${p.name} ${p.village} ${p.district} ${p.landownerName} ${p.vendorName} ${(p.brokerNames || []).join(' ')} ${p.surveyNumbers}`.toLowerCase().includes(q)))
-  }, [projects, query, status])
+    const num = (v) => (v === '' ? null : Number(v))
+    const pMin = num(fl.priceMin) != null ? num(fl.priceMin) * 100000 : null // entered in lakhs
+    const pMax = num(fl.priceMax) != null ? num(fl.priceMax) * 100000 : null
+    const aMin = num(fl.areaMin)
+    const aMax = num(fl.areaMax)
+    return projects.filter((p) => {
+      if (fl.status && p.status !== fl.status) return false
+      if (fl.district && p.district !== fl.district) return false
+      if (fl.taluk && p.taluk !== fl.taluk) return false
+      if (fl.village && p.village !== fl.village) return false
+      if (fl.landowner && p.landownerName !== fl.landowner) return false
+      if (fl.vendor && p.vendorName !== fl.vendor) return false
+      if (fl.broker && !(p.brokerNames || []).includes(fl.broker)) return false
+      if (fl.unit && p.areaUnit !== fl.unit) return false
+      if (fl.plots === 'available' && !(p.plotSummary.available > 0)) return false
+      if (fl.plots === 'soldout' && !(p.plotSummary.total > 0 && p.plotSummary.available === 0)) return false
+      if (fl.plots === 'none' && p.plotSummary.total > 0) return false
+      if (pMin != null && !(p.landPrice != null && p.landPrice >= pMin)) return false
+      if (pMax != null && !(p.landPrice != null && p.landPrice <= pMax)) return false
+      if (aMin != null && !(p.totalArea != null && p.totalArea >= aMin)) return false
+      if (aMax != null && !(p.totalArea != null && p.totalArea <= aMax)) return false
+      const reg = p.purchase?.registrationDate || ''
+      if (fl.regFrom && (!reg || reg < fl.regFrom)) return false
+      if (fl.regTo && (!reg || reg > fl.regTo)) return false
+      if (!q) return true
+      return `${p.name} ${p.village} ${p.taluk} ${p.district} ${p.landownerName} ${p.vendorName} ${(p.brokerNames || []).join(' ')} ${p.surveyNumbers} ${p.purchase?.registrationNo || ''} ${p.notes || ''}`.toLowerCase().includes(q)
+    })
+  }, [projects, query, fl])
+  const activeCount = Object.values(fl).filter(Boolean).length
+  const anyFilter = activeCount > 0 || query.trim() !== ''
 
   const totals = useMemo(
     () =>
@@ -100,14 +148,57 @@ export default function LandProjectsPage({ onShowToast }) {
             <StatCard label="Pending" value={inrShort(totals.pending)} hint="From customers" icon={Wallet} tone="rose" />
           </div>
 
-          <div className="flex flex-col md:flex-row gap-2.5">
-            <div className="relative md:w-80">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search project, village, landowner…" className={`${inputCls} pl-9`} aria-label="Search projects" />
+          <div className="bg-white rounded-2xl border border-slate-200/80 p-3 space-y-3">
+            <div className="flex flex-col sm:flex-row gap-2.5">
+              <div className="relative flex-1">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search name, village, landowner, survey no., registration no.…" className={`${inputCls} pl-9`} aria-label="Search projects" />
+              </div>
+              <div className="sm:w-52">
+                <SearchSelect value={fl.status} onChange={setF('status')} options={options.status} placeholder="All statuses" clearable />
+              </div>
+              <button type="button" onClick={() => setShowFilters((v) => !v)} aria-expanded={showFilters} className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 border border-slate-200 rounded-xl text-sm font-semibold text-slate-700 hover:bg-slate-50">
+                <SlidersHorizontal className="w-4 h-4" /> Filters{activeCount > 0 && <span className="px-1.5 rounded-full bg-[#0F3D2E] text-white text-[11px]">{activeCount}</span>}
+              </button>
             </div>
-            <div className="md:w-52">
-              <SelectInput value={status} onChange={setStatus} options={PROJECT_STATUSES} placeholder="All statuses" aria-label="Filter by status" />
-            </div>
+
+            {showFilters && (
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5 pt-1">
+                <SearchSelect value={fl.district} onChange={setF('district')} options={options.district} placeholder="District" clearable />
+                <SearchSelect value={fl.taluk} onChange={setF('taluk')} options={options.taluk} placeholder="Taluk" clearable />
+                <SearchSelect value={fl.village} onChange={setF('village')} options={options.village} placeholder="Village" clearable />
+                <SearchSelect value={fl.unit} onChange={setF('unit')} options={options.unit} placeholder="Area unit" clearable />
+                <SearchSelect value={fl.landowner} onChange={setF('landowner')} options={options.landowner} placeholder="Landowner" clearable />
+                <SearchSelect value={fl.vendor} onChange={setF('vendor')} options={options.vendor} placeholder="Vendor" clearable />
+                <SearchSelect value={fl.broker} onChange={setF('broker')} options={options.broker} placeholder="Broker" clearable />
+                <SearchSelect value={fl.plots} onChange={setF('plots')} options={[{ value: 'available', label: 'Has available plots' }, { value: 'soldout', label: 'All plots booked / sold' }, { value: 'none', label: 'No plots added yet' }]} placeholder="Plots" clearable />
+                <div className="flex items-center gap-1.5 col-span-2">
+                  <input type="number" min="0" step="any" value={fl.priceMin} onChange={(e) => setF('priceMin')(e.target.value)} placeholder="Price from (₹ lakh)" className={`${inputCls} !text-xs`} aria-label="Land price from, in lakhs" />
+                  <span className="text-xs text-slate-400">to</span>
+                  <input type="number" min="0" step="any" value={fl.priceMax} onChange={(e) => setF('priceMax')(e.target.value)} placeholder="to (₹ lakh)" className={`${inputCls} !text-xs`} aria-label="Land price to, in lakhs" />
+                </div>
+                <div className="flex items-center gap-1.5 col-span-2">
+                  <input type="number" min="0" step="any" value={fl.areaMin} onChange={(e) => setF('areaMin')(e.target.value)} placeholder="Area from" className={`${inputCls} !text-xs`} aria-label="Area from" />
+                  <span className="text-xs text-slate-400">to</span>
+                  <input type="number" min="0" step="any" value={fl.areaMax} onChange={(e) => setF('areaMax')(e.target.value)} placeholder="Area to" className={`${inputCls} !text-xs`} aria-label="Area to" />
+                </div>
+                <div className="flex items-center gap-1.5 col-span-2 md:col-span-4">
+                  <span className="text-xs font-semibold text-slate-500 shrink-0">Registered</span>
+                  <input type="date" value={fl.regFrom} onChange={(e) => setF('regFrom')(e.target.value)} className={`${inputCls} !text-xs`} aria-label="Registered from" />
+                  <span className="text-xs text-slate-400">to</span>
+                  <input type="date" value={fl.regTo} onChange={(e) => setF('regTo')(e.target.value)} className={`${inputCls} !text-xs`} aria-label="Registered to" />
+                </div>
+              </div>
+            )}
+
+            {anyFilter && (
+              <div className="flex items-center justify-between text-xs text-slate-500">
+                <span>Showing {filtered.length} of {projects.length} projects</span>
+                <button type="button" onClick={() => { setQuery(''); setFl(EMPTY) }} className="inline-flex items-center gap-1 font-bold text-[#0F3D2E] hover:underline">
+                  <X className="w-3.5 h-3.5" /> Clear all
+                </button>
+              </div>
+            )}
           </div>
 
           {filtered.length === 0 ? (

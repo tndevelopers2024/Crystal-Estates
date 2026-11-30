@@ -22,7 +22,7 @@ export const hasPlot = (t) => Boolean(t?.propertyId && t?.plotNo)
  * Project → plot selector. value: { propertyId, plotUid, plotNo, phase }.
  * Both are required by default: payments and documents always belong to a plot.
  */
-export default function ProjectPlotPicker({ properties = [], value, onChange, required = true, disabled = false, projectLabel = 'Project', plotLabel = 'Plot' }) {
+export default function ProjectPlotPicker({ properties = [], value, onChange, required = true, disabled = false, projectLabel = 'Project', plotLabel = 'Plot', clearable = !required }) {
   const projectOptions = useMemo(
     () => properties.filter((p) => p?.id && p?.name).map((p) => ({ value: p.id, label: p.name, sub: p.location })),
     [properties],
@@ -50,6 +50,7 @@ export default function ProjectPlotPicker({ properties = [], value, onChange, re
         options={projectOptions}
         placeholder={projectOptions.length ? 'Select project' : 'No projects yet'}
         disabled={disabled}
+        clearable={clearable}
         emptyText="No matching project"
       />
       <SearchSelect
@@ -63,6 +64,7 @@ export default function ProjectPlotPicker({ properties = [], value, onChange, re
         options={plotOptions}
         placeholder={project ? 'Select plot' : 'Pick a project first'}
         disabled={disabled || !project}
+        clearable={clearable}
         emptyText="This project has no plots yet"
       />
     </div>

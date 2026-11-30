@@ -23,6 +23,9 @@ export const C = {
   payments: 'land_payments',
   comm: 'land_commission_payments',
   logs: 'land_plot_logs',
+  sections: 'land_project_sections',
+  files: 'land_project_files',
+  pnotes: 'land_project_notes',
 }
 
 export const PROJECT_STATUSES = ['Negotiation', 'Agreement signed', 'Registered', 'Development', 'Selling', 'Completed']

@@ -1,6 +1,7 @@
 import { Router } from 'express'
 import { getDb } from '../config/db.js'
 import { actorFromRequest } from '../lib/auth.js'
+import { plotFor, logPlotEvent } from '../lib/plotLog.js'
 import { CONTACTED_STAGES, STAGE_LABELS, logCustomerActivity, logForLead, safely, upsertCustomerFromLead } from '../lib/customers.js'
 
 const router = Router()
@@ -196,6 +197,9 @@ router.post('/', async (req, res) => {
       cabPickup = false,
       location,
       propertyId,
+      plotUid,
+      plotNo,
+      phase,
       property,
       project,
       interest,
@@ -302,6 +306,9 @@ router.post('/', async (req, res) => {
     const resolvedPropId = matchedPlot?.id || propertyId || targetLead?.propertyId || null
     const resolvedLocation = (location || matchedPlot?.location || 'Chennai').trim()
 
+    // The plot the visit is about: the one chosen, else the plot on the lead
+    const visitPlot = await plotFor(db, targetLead, { propertyId: resolvedPropId, plotUid, plotNo, phase })
+
     // 3. Date & time parts
     const { isoDate, dateLabel, weekdayLabel, timeLabel } = formatVisitDateParts(rawDate, time)
 
@@ -324,8 +331,9 @@ router.post('/', async (req, res) => {
       leadPhone: targetLead.phone || clientPhone,
       leadEmail: targetLead.email || clientEmail,
       leadInitials: getInitials(targetLead.name || clientName),
-      propertyId: resolvedPropId,
-      property: resolvedPropName,
+      propertyId: visitPlot?.propertyId || resolvedPropId,
+      property: visitPlot?.property || resolvedPropName,
+      ...(visitPlot ? { plotUid: visitPlot.plotUid, plotNo: visitPlot.plotNo, phase: visitPlot.phase } : {}),
       location: resolvedLocation,
       visitDate: isoDate,
       dateLabel,
@@ -341,6 +349,18 @@ router.post('/', async (req, res) => {
     }
 
     await db.collection('site_visits').insertOne({ ...newVisit })
+
+    // The plot's own history shows who is visiting it and when
+    if (visitPlot) {
+      await safely(async () =>
+        logPlotEvent(
+          db,
+          visitPlot,
+          { type: 'note', title: `Site visit ${String(initialStatus).toLowerCase()} for ${targetLead.name}: ${dateLabel} · ${timeLabel}`, note: [cabPickup && 'Cab pickup requested', customerNotes].filter(Boolean).join(' · '), leadId: targetLead.id, customerId: targetLead.customerId, customerName: targetLead.name, refs: { visitId: newVisit.id, activityKind: 'site_visit' } },
+          await actorFromRequest(req),
+        ),
+      )
+    }
 
     // 7. Sync lead followUpDate & timeline
     const activitiesToPush = [
@@ -405,8 +425,9 @@ router.post('/', async (req, res) => {
           {
             type: 'visit',
             title: `Site visit ${String(initialStatus).toLowerCase()} for ${dateLabel} · ${timeLabel}`,
-            details: [propName, cabPickup && 'Cab pickup requested', customerNotes].filter(Boolean).join(' · '),
+            details: [propName, visitPlot && `Plot ${visitPlot.plotNo}`, cabPickup && 'Cab pickup requested', customerNotes].filter(Boolean).join(' · '),
             property: propName,
+            propertyId: visitPlot?.propertyId || resolvedPropId,
             meta: { visitId: newVisit.id },
           },
           actor,
@@ -526,6 +547,34 @@ router.patch('/:id', async (req, res) => {
 
     await db.collection('site_visits').updateOne({ id }, { $set: updates })
     const updatedVisit = await db.collection('site_visits').findOne({ id }, { projection: { _id: 0 } })
+
+    if (updatedVisit.plotNo && (updates.status || updates.date || updates.time || updates.visitDate)) {
+      const link = { propertyId: updatedVisit.propertyId, property: updatedVisit.property, plotUid: updatedVisit.plotUid, plotNo: updatedVisit.plotNo, phase: updatedVisit.phase }
+      const moved = updates.visitDate && updates.visitDate !== existing.visitDate
+      const changedStatus = updates.status && updates.status !== existing.status
+      if (changedStatus || moved || updates.visitTime) {
+        await safely(async () =>
+          logPlotEvent(
+            db,
+            link,
+            {
+              type: 'note',
+              title: changedStatus
+                ? updates.status === 'Completed'
+                  ? `${updatedVisit.leadName} visited the plot`
+                  : `Site visit ${String(updates.status).toLowerCase()} for ${updatedVisit.leadName}`
+                : `Site visit rescheduled for ${updatedVisit.leadName}: ${updatedVisit.dateLabel} · ${updatedVisit.visitTime}`,
+              note: [updatedVisit.dateLabel, updatedVisit.visitTime].filter(Boolean).join(' · '),
+              leadId: updatedVisit.leadId,
+              customerId: updatedVisit.customerId,
+              customerName: updatedVisit.leadName,
+              refs: { visitId: updatedVisit.id, activityKind: 'site_visit' },
+            },
+            await actorFromRequest(req),
+          ),
+        )
+      }
+    }
 
     const statusChanged = Boolean(updates.status && updates.status !== existing.status)
     const propertyChanged = Boolean(updates.property && updates.property !== existing.property)

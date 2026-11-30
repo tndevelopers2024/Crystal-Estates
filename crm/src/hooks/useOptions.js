@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react'
-import { fetchOptions, addOption, deleteOption } from '../lib/api'
+import { fetchOptions, addOption, deleteOption, renameOption } from '../lib/api'
 
 /**
  * Server-backed editable option list.
@@ -41,5 +41,14 @@ export function useOptions(list, fallback = []) {
     [list],
   )
 
-  return { options, loading, error, add, remove }
+  const rename = useCallback(
+    async (from, to) => {
+      const data = await renameOption(list, from, to)
+      setOptions(data.values)
+      return data.value
+    },
+    [list],
+  )
+
+  return { options, loading, error, add, remove, rename }
 }

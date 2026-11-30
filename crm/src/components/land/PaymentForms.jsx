@@ -76,9 +76,9 @@ export function PaymentForm({ kind, plot, payment, onSaved, onCancel, compact = 
           <TextInput id="pay-date" type="date" value={f.date} onChange={set('date')} />
         </Field>
         {!isCommission && (
-          <EditableSelect label="Payment for" value={f.label} onChange={set('label')} options={forList.options} onCreate={forList.add} onDelete={forList.remove} placeholder="e.g. Booking advance" />
+          <EditableSelect label="Payment for" value={f.label} onChange={set('label')} options={forList.options} onCreate={forList.add} onDelete={forList.remove} onRename={forList.rename} placeholder="e.g. Booking advance" />
         )}
-        <EditableSelect label="Mode" value={f.mode} onChange={set('mode')} options={modeList.options} onCreate={modeList.add} onDelete={modeList.remove} placeholder="e.g. UPI" />
+        <EditableSelect label="Mode" value={f.mode} onChange={set('mode')} options={modeList.options} onCreate={modeList.add} onDelete={modeList.remove} onRename={modeList.rename} placeholder="e.g. UPI" />
         <Field label="Reference no." htmlFor="pay-ref">
           <TextInput id="pay-ref" value={f.referenceNo} onChange={set('referenceNo')} maxLength={60} placeholder="UPI / cheque / UTR no." />
         </Field>

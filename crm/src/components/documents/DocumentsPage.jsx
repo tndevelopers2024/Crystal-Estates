@@ -368,7 +368,7 @@ function ShareDocumentFlow({ leads, properties, payments, initial, actor, onCrea
               onChange={setType}
               options={types.options}
               onCreate={types.add}
-              onDelete={types.remove}
+              onDelete={types.remove} onRename={types.rename}
               hint="Receipts, booking confirmations and statements are generated from the customer's data."
             />
 

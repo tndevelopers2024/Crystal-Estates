@@ -34,6 +34,9 @@ const plotActivity = (await import(src('routes/plotActivity.js'))).default
 const documents = (await import(src('routes/documents.js'))).default
 const reports = (await import(src('routes/reports.js'))).default
 const shares = (await import(src('routes/documentShares.js'))).default
+const visits = (await import(src('routes/visits.js'))).default
+const options = (await import(src('routes/options.js'))).default
+const land = (await import(src('routes/land.js'))).default
 const { buildCustomerWorkbook } = await import(src('lib/customerExport.js'))
 const { buildPlotActivityWorkbook } = await import(src('lib/plotActivityExport.js'))
 
@@ -46,6 +49,9 @@ app.use('/api/plot-activity', plotActivity)
 app.use('/api/documents', documents)
 app.use('/api/reports', reports)
 app.use('/api/document-shares', shares)
+app.use('/api/visits', visits)
+app.use('/api/crm-options', options)
+app.use('/api/land', land)
 const server = app.listen(0)
 const base = `http://127.0.0.1:${server.address().port}/api`
 const call = async (method, p, body) => {
@@ -321,4 +327,84 @@ test('lead Send document: private links are recorded on the plot, the lead and t
   assert.ok(history.shares.some((x) => x.status === 'shared' && x.channel === 'whatsapp' && x.plotNo === '12'), 'in the lead sharing history')
   const cust = (await db.collection('customer_activity').find({ customerId: 'cust-kiran' }).toArray())
   assert.ok(cust.some((a) => a.type === 'whatsapp' && /Plot 12/.test(a.details)), 'customer timeline')
+})
+
+test('add lead with an optional plot; add customer with a project, plot and opening payment', async () => {
+  // no plot: still fine
+  const plain = await post('/leads', { name: 'Walk In', phone: '9876500010' })
+  assert.equal(plain.status, 201)
+  assert.equal(plain.lead.unit, 'Not allotted')
+  // a plot that is not in the project is refused
+  assert.equal((await post('/leads', { name: 'Bad Plot', phone: '9876500011', propertyId: 'ce-1', plotNo: '99' })).status, 400)
+  const withPlot = await post('/leads', { name: 'Plot Lead', phone: '9876500012', propertyId: 'ce-1', plotUid: 'u12', plotNo: '12' })
+  assert.equal(withPlot.status, 201)
+  assert.equal(withPlot.lead.unit, 'Plot 12')
+  assert.equal(withPlot.lead.property, 'Somamangalam')
+  S.plotLead = withPlot.lead
+  assert.ok((await plotLog()).some((a) => a.leadId === withPlot.lead.id && /Lead added/.test(a.title)), 'on the plot history')
+
+  // customer with a project and plot, and a payment on it
+  const bad = await post('/customers', { name: 'Nope', phone: '9876500013', propertyId: 'ce-1', plotNo: '99' })
+  assert.equal(bad.status, 400)
+  const none = await post('/customers', { name: 'No Plot', phone: '9876500014' })
+  assert.equal(none.status, 201)
+  const c = await post('/customers', { name: 'Linked Cust', phone: '9876500015', propertyId: 'ce-1', plotUid: 'u12', plotNo: '12', payments: [{ amount: 7000, paidOn: '2026-09-01', propertyId: 'ce-1', plotUid: 'u12', plotNo: '12', noteLabel: 'Receipt book', note: 'Book 4, page 9' }] })
+  assert.equal(c.status, 201)
+  assert.equal(c.customer.interests[0].plotNo, '12')
+  const detail = await get(`/customers/${c.customer.id}`)
+  assert.ok(detail.activity.some((a) => a.type === 'property' && /Plot 12/.test(a.title)), 'customer timeline shows the link')
+  assert.equal(detail.payments[0].noteLabel, 'Receipt book')
+  assert.ok((await plotLog()).some((a) => a.customerId === c.customer.id && /Customer linked/.test(a.title)), 'plot history shows the customer')
+  assert.ok((await plotLog()).some((a) => a.type === 'payment' && a.customerName === 'Linked Cust'), 'the payment is on the plot too')
+})
+
+test('follow-ups and site visits are logged on the customer and on the plot', async () => {
+  const id = S.plotLead.id
+  const before = (await plotLog()).length
+  const fu = await post(`/leads/${id}/followups`, { type: 'Call', when: 'Tomorrow, 11:00 am', note: 'Discuss price' })
+  assert.equal(fu.status, 200)
+  assert.equal(fu.followUp.plotNo, '12', 'the follow-up carries the lead plot')
+  const toggled = await patch(`/leads/${id}/followups/${fu.followUp.id}/toggle`)
+  assert.equal(toggled.status, 200)
+  const added = (await plotLog()).slice(before)
+  assert.ok(added.some((a) => /follow-up scheduled with Plot Lead/.test(a.title)), 'follow-up on the plot')
+  assert.ok(added.some((a) => /completed/.test(a.title)), 'completion on the plot')
+  const visit = await post('/visits', { leadId: id, date: '2026-12-20', time: '10:30 AM', propertyId: 'ce-1', plotUid: 'u12', plotNo: '12' })
+  assert.equal(visit.status, 201)
+  assert.equal(visit.visit.plotNo, '12')
+  assert.ok((await plotLog()).some((a) => a.visitId === visit.visit.id && /Site visit/.test(a.title)), 'visit on the plot')
+  const done = await patch(`/visits/${visit.visit.id}`, { status: 'Completed' })
+  assert.equal(done.status, 200)
+  assert.ok((await plotLog()).some((a) => /visited the plot/.test(a.title)), 'visit completion on the plot')
+})
+
+test('dropdown options can be renamed; land project sections, files and notes', async () => {
+  const added = await post('/crm-options/leadSource', { value: 'Hoarding' })
+  assert.equal(added.status, 201)
+  const renamed = await patch('/crm-options/leadSource', { from: 'Hoarding', to: 'Hoardings' })
+  assert.equal(renamed.status, 200)
+  assert.ok(renamed.values.includes('Hoardings') && !renamed.values.includes('Hoarding'))
+  assert.equal((await patch('/crm-options/leadSource', { from: 'Hoardings', to: 'Website' })).status, 409, 'no duplicate names')
+  assert.equal((await patch('/crm-options/leadSource', { from: 'Nope', to: 'X' })).status, 404)
+  assert.equal((await call('DELETE', '/crm-options/leadSource', { value: 'Hoardings' })).status, 200)
+
+  const proj = (await post('/land/projects', { name: 'Test Land', status: 'Negotiation' })).project
+  assert.ok(proj)
+  const s1 = await post(`/land/projects/${proj.id}/sections`, { title: 'Phase 1' })
+  assert.equal(s1.status, 201)
+  assert.equal((await post(`/land/projects/${proj.id}/sections`, { title: 'phase 1' })).status, 409)
+  assert.equal((await post(`/land/projects/${proj.id}/sections`, { title: '' })).status, 400)
+  assert.equal((await patch(`/land/sections/${s1.section.id}`, { title: 'Phase 1 papers' })).section.title, 'Phase 1 papers')
+  assert.equal((await post(`/land/projects/${proj.id}/files`, { title: 'x' })).status, 400, 'a file is needed')
+  const files = await get(`/land/projects/${proj.id}/files`)
+  assert.equal(files.sections.length, 1)
+
+  const n1 = await post(`/land/projects/${proj.id}/notes`, { title: 'Owner call', note: 'Wants 5% more' })
+  assert.equal(n1.status, 201)
+  assert.equal((await post(`/land/projects/${proj.id}/notes`, { note: '' })).status, 400)
+  assert.equal((await patch(`/land/project-notes/${n1.note.id}`, { note: 'Wants 4% more', pinned: true })).note.pinned, true)
+  assert.equal((await get(`/land/projects/${proj.id}/notes`)).notes[0].note, 'Wants 4% more')
+  assert.equal((await get(`/land/projects/${proj.id}`)).project.noteCount, 1)
+  assert.equal((await del(`/land/project-notes/${n1.note.id}`)).status, 200)
+  assert.equal((await del(`/land/sections/${s1.section.id}`)).status, 200)
 })

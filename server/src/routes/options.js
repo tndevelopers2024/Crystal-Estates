@@ -36,6 +36,9 @@ export const DEFAULT_OPTIONS = {
     'Layout plan',
     'Other',
   ],
+  leadSource: ['Walk-in', 'Website', 'Phone Call', 'Referral', 'WhatsApp', 'Facebook', 'Instagram', '99acres', 'MagicBricks'],
+  followUpType: ['Call', 'WhatsApp', 'Meeting', 'Site visit', 'Email'],
+  projectFileKind: ['Sale deed', 'Patta / Chitta', 'Survey sketch', 'Approval', 'Site photo', 'Agreement', 'Other'],
   placeCategory: ['Temple', 'School', 'College', 'Hospital', 'Railway station', 'Bus stop', 'Market', 'Bank / ATM', 'Park', 'Landmark'],
 }
 
@@ -102,6 +105,28 @@ router.delete('/:list', async (req, res) => {
     if (next.length === 0) return res.status(400).json({ success: false, error: 'Keep at least one option', values })
     await writeList(db, list, next)
     return res.json({ success: true, values: next })
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message })
+  }
+})
+
+/** PATCH /api/crm-options/:list  { from, to } — rename an option (records keep the text they were saved with) */
+router.patch('/:list', async (req, res) => {
+  try {
+    const { list } = req.params
+    const from = clean(req.body?.from)
+    const to = clean(req.body?.to)
+    if (!LIST_NAME.test(list)) return res.status(400).json({ success: false, error: 'Invalid list name' })
+    if (!from || !to) return res.status(400).json({ success: false, error: 'Both the old and the new text are required' })
+    const db = await getDb()
+    const values = await readList(db, list)
+    const i = values.findIndex((v) => v.toLowerCase() === from.toLowerCase())
+    if (i < 0) return res.status(404).json({ success: false, error: 'Option not found', values })
+    if (values.some((v, j) => j !== i && v.toLowerCase() === to.toLowerCase())) return res.status(409).json({ success: false, error: `"${to}" already exists`, values })
+    const next = [...values]
+    next[i] = to
+    await writeList(db, list, next)
+    return res.json({ success: true, values: next, value: to })
   } catch (err) {
     return res.status(500).json({ success: false, error: err.message })
   }

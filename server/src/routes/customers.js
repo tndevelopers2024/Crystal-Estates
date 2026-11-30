@@ -39,6 +39,7 @@ function readCustomerPayment(body) {
   const mode = clean(body?.mode || 'UPI', 80) || 'UPI'
   const referenceNo = clean(body?.referenceNo, 80)
   const note = clean(body?.note, 500)
+  const noteLabel = clean(body?.noteLabel, 40)
   const paymentFor = clean(body?.paymentFor || 'Payment', 120) || 'Payment'
   const status = [...PAYMENT_STATUSES, 'Pending', 'Cleared', 'Bounced', 'Refunded', 'Cancelled'].includes(body?.status) ? body.status : 'Received'
   return {
@@ -50,6 +51,7 @@ function readCustomerPayment(body) {
       mode,
       referenceNo,
       note,
+      ...(noteLabel && note ? { noteLabel } : {}),
       paymentFor,
       status,
     },
@@ -335,6 +337,20 @@ router.post('/', async (req, res) => {
       else parsedPayments.push(pr.payment)
     }
 
+    // Optional project (and plot) the customer is linked to
+    let assignment = null
+    if (clean(body.propertyId, 80)) {
+      if (clean(body.plotNo, 40)) {
+        const pl = await resolvePlotLink(db, body)
+        if (pl.error) errors.push(pl.error.replace('this payment is for', 'this customer is linked to'))
+        else assignment = pl.link
+      } else {
+        const prop = await db.collection('featured_plots').findOne({ $or: [{ id: clean(body.propertyId, 80) }, { projectId: clean(body.propertyId, 80) }] }, { projection: { _id: 0, id: 1, projectId: 1, name: 1 } })
+        if (!prop) errors.push('That project no longer exists.')
+        else assignment = { propertyId: prop.id || prop.projectId, property: prop.name || '', plotUid: null, plotNo: '', phase: null }
+      }
+    }
+
     if (errors.length) return res.status(400).json({ success: false, error: errors.join(' ') })
 
     await ensureCustomerIndexes(db)
@@ -365,7 +381,7 @@ router.post('/', async (req, res) => {
       assignedAgent: null,
       leadIds: [],
       primaryLeadId: null,
-      interests: [],
+      interests: assignment ? [{ propertyId: assignment.propertyId, property: assignment.property, ...(assignment.plotNo ? { plotNo: assignment.plotNo, plotUid: assignment.plotUid, phase: assignment.phase } : {}), assignedAt: now }] : [],
       activityCount: 0,
       totalPaid: 0,
       paymentsCount: 0,
@@ -384,6 +400,29 @@ router.post('/', async (req, res) => {
     }
     delete doc._id
     await logCustomerActivity(db, doc.id, { type: 'profile', title: 'Customer profile created in CRM', source: 'manual' }, actor)
+
+    if (assignment) {
+      const where = `${assignment.property}${assignment.plotNo ? `, Plot ${assignment.plotNo}` : ''}`
+      await logCustomerActivity(db, doc.id, { type: 'property', title: `Linked to ${where}`, propertyId: assignment.propertyId, property: assignment.property, source: 'auto' }, actor)
+      if (assignment.plotNo) {
+        await db.collection('plot_activity').insertOne({
+          id: `pa-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          propertyId: assignment.propertyId,
+          propertyName: assignment.property,
+          phase: assignment.phase,
+          plotUid: assignment.plotUid,
+          plotNo: assignment.plotNo,
+          type: 'note',
+          title: `Customer linked: ${doc.name}`,
+          note: [doc.phone, doc.email].filter(Boolean).join(' · '),
+          customerId: doc.id,
+          customerName: doc.name,
+          changes: [],
+          actor,
+          createdAt: new Date(),
+        })
+      }
+    }
 
     if (dv.value != null) {
       await logCustomerActivity(db, doc.id, { type: 'profile', title: `Total amount set to ${rupees(dv.value)}`, source: 'auto' }, actor)

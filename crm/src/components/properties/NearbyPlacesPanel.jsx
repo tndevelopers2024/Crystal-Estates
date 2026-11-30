@@ -222,7 +222,7 @@ export default function NearbyPlacesPanel({ open, onClose, property, phases = []
                 onChange={set('category')}
                 options={categories.options}
                 onCreate={categories.add}
-                onDelete={categories.remove}
+                onDelete={categories.remove} onRename={categories.rename}
                 hint="Type to add a new category"
               />
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

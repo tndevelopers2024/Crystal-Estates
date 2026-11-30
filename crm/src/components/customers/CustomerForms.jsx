@@ -7,6 +7,7 @@ import { formatRupees } from '../../lib/plotUtils'
 import ProjectPlotPicker, { NO_PLOT, hasPlot, resolveTarget } from '../common/ProjectPlotPicker'
 import { PAYMENT_STATUSES } from '../leads/LeadMoney'
 import { PaymentDocumentSection } from '../documents/PlotDocumentSharing'
+import EditableSelect from '../common/EditableSelect'
 
 const PAYMENT_MODES = ['UPI', 'Bank Transfer / RTGS / NEFT', 'Cheque', 'Cash', 'Credit / Debit Card']
 const PAYMENT_FOR_OPTIONS = ['Token advance', 'Booking advance', 'Part payment', 'Full payment', 'Registration advance']
@@ -53,8 +54,10 @@ function FormShell({ onSubmit, error, saving, submitLabel, onCancel, children })
  */
 export function CustomerPaymentFields({ initial = null, onSave, onCancel, saving = false, submitLabel, properties = [], defaultTarget = null, recipient = null, allowDocuments = false }) {
   const modes = useOptions('paymentMode', PAYMENT_MODES)
+  const kinds = useOptions('paymentFor', PAYMENT_FOR_OPTIONS)
   const [f, setF] = useState(() => ({
     paymentFor: initial?.paymentFor || PAYMENT_FOR_OPTIONS[0],
+    noteLabel: initial?.noteLabel || 'Note',
     amount: initial?.amount ?? '',
     paidOn: initial?.paidOn || todayIso(),
     mode: initial?.mode || PAYMENT_MODES[0],
@@ -95,6 +98,7 @@ export function CustomerPaymentFields({ initial = null, onSave, onCancel, saving
         referenceNo: f.referenceNo.trim(),
         status: f.status,
         note: f.note.trim(),
+        noteLabel: f.noteLabel.trim() || 'Note',
         propertyId: target.propertyId,
         plotUid: target.plotUid,
         plotNo: target.plotNo,
@@ -117,14 +121,7 @@ export function CustomerPaymentFields({ initial = null, onSave, onCancel, saving
       <ProjectPlotPicker properties={properties} value={target} onChange={changeTarget} />
       <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 pt-1">Payment</p>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <div>
-          <label htmlFor="cp-for" className={labelCls}>Payment type</label>
-          <select id="cp-for" className={inputCls} value={f.paymentFor} onChange={set('paymentFor')}>
-            {PAYMENT_FOR_OPTIONS.map((o) => (
-              <option key={o} value={o}>{o}</option>
-            ))}
-          </select>
-        </div>
+        <EditableSelect label="Payment type" value={f.paymentFor} onChange={(v) => setF((x) => ({ ...x, paymentFor: v }))} options={kinds.options} onCreate={kinds.add} onDelete={kinds.remove} onRename={kinds.rename} />
         <div>
           <label htmlFor="cp-amt" className={labelCls}>Amount (₹) <span className="text-rose-500">*</span></label>
           <input id="cp-amt" type="number" min="1" step="any" className={inputCls} value={f.amount} onChange={set('amount')} placeholder="e.g. 50000" />
@@ -133,14 +130,7 @@ export function CustomerPaymentFields({ initial = null, onSave, onCancel, saving
           <label htmlFor="cp-date" className={labelCls}>Payment date <span className="text-rose-500">*</span></label>
           <input id="cp-date" type="date" className={inputCls} value={f.paidOn} onChange={set('paidOn')} />
         </div>
-        <div>
-          <label htmlFor="cp-mode" className={labelCls}>Payment method</label>
-          <select id="cp-mode" className={inputCls} value={f.mode} onChange={set('mode')}>
-            {modes.options.map((m) => (
-              <option key={m} value={m}>{m}</option>
-            ))}
-          </select>
-        </div>
+        <EditableSelect label="Payment method" value={f.mode} onChange={(v) => setF((x) => ({ ...x, mode: v }))} options={modes.options} onCreate={modes.add} onDelete={modes.remove} onRename={modes.rename} />
         <div>
           <label htmlFor="cp-ref" className={labelCls}>Transaction / Reference number</label>
           <input id="cp-ref" className={inputCls} value={f.referenceNo} onChange={set('referenceNo')} placeholder="UTR, cheque no., receipt ID…" maxLength={80} />
@@ -154,8 +144,18 @@ export function CustomerPaymentFields({ initial = null, onSave, onCancel, saving
           </select>
         </div>
         <div className="sm:col-span-2">
-          <label htmlFor="cp-note" className={labelCls}>Notes</label>
-          <input id="cp-note" className={inputCls} value={f.note} onChange={set('note')} placeholder="Optional note about this payment" maxLength={300} />
+          <div className="flex items-center gap-2 mb-1.5">
+            <input
+              aria-label="Name of the note field (you can change it)"
+              title="Click to rename this label"
+              value={f.noteLabel}
+              onChange={set('noteLabel')}
+              maxLength={40}
+              className="w-40 max-w-[60%] px-2 py-0.5 -ml-2 text-xs font-semibold text-slate-600 bg-transparent border border-transparent hover:border-slate-200 focus:border-[#0F3D2E] focus:bg-white rounded-md focus:outline-none"
+            />
+            <span className="text-[10px] text-slate-400">tap the label to rename it</span>
+          </div>
+          <input id="cp-note" aria-label={f.noteLabel || 'Note'} className={inputCls} value={f.note} onChange={set('note')} placeholder="Optional" maxLength={300} />
         </div>
       </div>
       {canShare && (
@@ -201,6 +201,9 @@ export function CustomerDetailsForm({ initial = {}, isNew = !initial?.id, submit
   const [commType, setCommType] = useState(() => initial.referral?.commission?.type || 'percent')
   const [commValue, setCommValue] = useState(() => initial.referral?.commission?.value ?? '')
   const [commNote, setCommNote] = useState(() => initial.referral?.commission?.note || '')
+
+  // Optional project and plot the customer is linked to (new customers only)
+  const [target, setTarget] = useState({ ...NO_PLOT })
 
   // Payment tracking state
   const [dealValue, setDealValue] = useState(() => (initial.dealValue != null ? String(initial.dealValue) : ''))
@@ -278,7 +281,7 @@ export function CustomerDetailsForm({ initial = {}, isNew = !initial?.id, submit
         brokerId: isDirectCustomer ? '' : brokerId,
         commission,
         dealValue: dealNum,
-        ...(isNew ? { payments } : {}),
+        ...(isNew ? { payments, propertyId: target.propertyId, plotUid: target.plotUid, plotNo: target.plotNo, phase: target.phase } : {}),
       })
     } catch (err) {
       setError(err.message || 'Could not save the customer.')
@@ -332,11 +335,20 @@ export function CustomerDetailsForm({ initial = {}, isNew = !initial?.id, submit
         </div>
       </section>
 
+      {isNew && (
+        <section className="pt-4 border-t border-slate-100 space-y-3">
+          <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+            Project &amp; plot <span className="font-medium normal-case tracking-normal text-slate-400">(optional)</span>
+          </h3>
+          <ProjectPlotPicker properties={properties} value={target} onChange={setTarget} required={false} />
+        </section>
+      )}
+
       {/* Section 2: Broker Assignment */}
       <section className="pt-4 border-t border-slate-100 space-y-3.5">
         <div className="flex items-center justify-between gap-2">
           <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
-            <Handshake className="w-4 h-4 text-[#0F3D2E]" /> Broker Assignment
+            <Handshake className="w-4 h-4 text-[#0F3D2E]" /> Came through a broker?
           </h3>
         </div>
 
@@ -350,7 +362,7 @@ export function CustomerDetailsForm({ initial = {}, isNew = !initial?.id, submit
               isDirectCustomer ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            <UserX className="w-3.5 h-3.5" /> Direct Customer (No Broker)
+            <UserX className="w-3.5 h-3.5" /> No, direct
           </button>
           <button
             type="button"
@@ -361,7 +373,7 @@ export function CustomerDetailsForm({ initial = {}, isNew = !initial?.id, submit
               !isDirectCustomer ? 'bg-white text-[#0F3D2E] shadow-sm' : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            <UserCheck className="w-3.5 h-3.5" /> Assign Broker
+            <UserCheck className="w-3.5 h-3.5" /> Yes, a broker
           </button>
         </div>
 
@@ -483,6 +495,7 @@ export function CustomerDetailsForm({ initial = {}, isNew = !initial?.id, submit
         {isNew && editingPayment && (
           <CustomerPaymentFields
             properties={properties}
+            defaultTarget={target.plotNo ? target : null}
             initial={editingPayment === 'new' ? null : editingPayment}
             onCancel={() => setEditingPayment(null)}
             onSave={handleSaveQueuedPayment}
@@ -500,7 +513,7 @@ export function CustomerDetailsForm({ initial = {}, isNew = !initial?.id, submit
                   <p className="text-[11px] text-slate-500">
                     {[p.plotNo && `Plot ${p.plotNo}`, properties.find((x) => x.id === p.propertyId)?.name, fmtDate(p.paidOn), p.mode, p.referenceNo && `Ref: ${p.referenceNo}`, p.status && p.status !== 'Received' && p.status].filter(Boolean).join(' · ')}
                   </p>
-                  {p.note && <p className="text-[11px] text-slate-600 mt-0.5">{p.note}</p>}
+                  {p.note && <p className="text-[11px] text-slate-600 mt-0.5">{p.noteLabel && p.noteLabel !== 'Note' ? `${p.noteLabel}: ` : ''}{p.note}</p>}
                 </div>
                 <div className="flex items-center gap-1 shrink-0">
                   <button

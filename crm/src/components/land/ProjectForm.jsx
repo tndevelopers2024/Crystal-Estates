@@ -1,9 +1,10 @@
 import React, { useEffect, useState } from 'react'
-import { Check, Loader2, Trash2, Map as MapIcon } from 'lucide-react'
+import { Check, Loader2, Trash2, Map as MapIcon, Plus, Paperclip, X } from 'lucide-react'
 import SidePanel from '../common/SidePanel'
 import { btnGhost, btnPrimary } from '../common/PageKit'
 import { useDialog } from '../../context/DialogContext'
-import { createProject, updateProject, deleteProject } from '../../lib/landApi'
+import { createProject, updateProject, deleteProject, addProjectSection, uploadProjectFile } from '../../lib/landApi'
+import { plotDocumentProblem, PLOT_DOC_ACCEPT } from '../../lib/plotDocumentsApi'
 import { Field, TextInput, NumberInput, SelectInput, FormError, SectionTitle, PROJECT_STATUSES, AREA_UNITS, inr, todayIso } from './LandKit'
 import { PartySelect } from './Parties'
 
@@ -46,11 +47,14 @@ export default function ProjectForm({ open, project, canDelete, onClose, onSaved
   const [f, setF] = useState(blank)
   const [error, setError] = useState(null)
   const [saving, setSaving] = useState(false)
+  // Photos and documents added while creating the project (saved right after it)
+  const [staged, setStaged] = useState([]) // { key, section, title, file }
   const set = (k) => (v) => setF((x) => ({ ...x, [k]: v }))
 
   useEffect(() => {
     if (!open) return
     setError(null)
+    setStaged([])
     if (!project) return setF(blank())
     const pu = project.purchase || {}
     setF({
@@ -117,7 +121,26 @@ export default function ProjectForm({ open, project, canDelete, onClose, onSaved
         ...(editing ? {} : { rate: f.rate, landPrice: f.landPrice, priceDate: f.priceDate }),
       }
       const res = editing ? await updateProject(project.id, body) : await createProject(body)
+      // The project is saved; now its photos and documents, grouped in their sections
+      let failed = 0
+      if (!editing && staged.length) {
+        const ids = new Map()
+        for (const item of staged) {
+          try {
+            let sectionId = ''
+            const name = item.section.trim()
+            if (name) {
+              if (!ids.has(name.toLowerCase())) ids.set(name.toLowerCase(), (await addProjectSection(res.project.id, name)).section.id)
+              sectionId = ids.get(name.toLowerCase())
+            }
+            await uploadProjectFile(res.project.id, { title: item.title.trim() || item.file.name.replace(/\.[^.]+$/, ''), sectionId }, item.file)
+          } catch {
+            failed += 1
+          }
+        }
+      }
       onSaved(res.project, !editing)
+      if (failed) await alert({ title: 'Some files were not saved', message: `The project was created, but ${failed} file${failed === 1 ? '' : 's'} could not be uploaded. Add them from the project's Photos & files tab.`, confirmText: 'OK', type: 'info' })
       onClose()
     } catch (err) {
       setError(err.message)
@@ -149,6 +172,43 @@ export default function ProjectForm({ open, project, canDelete, onClose, onSaved
       <form onSubmit={submit} className="flex flex-col h-full" noValidate>
         <div className="flex-1 overflow-y-auto p-5 space-y-6">
           <FormError message={error} />
+
+          {!editing && (
+            <section className="space-y-3">
+              <SectionTitle>Photos and documents <span className="font-medium normal-case text-slate-400">(optional)</span></SectionTitle>
+              <p className="text-xs text-slate-500 -mt-1">Add files now and group them into sections such as Phase 1 or Survey papers, each with its own title. You can add more later from the project's Photos &amp; files tab.</p>
+              {staged.map((item, i) => (
+                <div key={item.key} className="p-3 rounded-xl border border-slate-200 bg-slate-50/60 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-semibold text-slate-700 flex items-center gap-1.5 min-w-0"><Paperclip className="w-3.5 h-3.5 shrink-0" /> <span className="truncate">{item.file.name}</span></p>
+                    <button type="button" onClick={() => setStaged((l) => l.filter((x) => x.key !== item.key))} className="p-1 text-slate-400 hover:text-rose-600" aria-label="Remove file"><X className="w-4 h-4" /></button>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <input list="lp-sections" value={item.section} onChange={(e) => setStaged((l) => l.map((x) => (x.key === item.key ? { ...x, section: e.target.value } : x)))} placeholder="Section, e.g. Phase 1" maxLength={80} aria-label={`Section for file ${i + 1}`} className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#0F3D2E]" />
+                    <input value={item.title} onChange={(e) => setStaged((l) => l.map((x) => (x.key === item.key ? { ...x, title: e.target.value } : x)))} placeholder="Title" maxLength={120} aria-label={`Title for file ${i + 1}`} className="w-full px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#0F3D2E]" />
+                  </div>
+                </div>
+              ))}
+              <datalist id="lp-sections">{[...new Set(staged.map((x) => x.section.trim()).filter(Boolean))].map((n) => <option key={n} value={n} />)}</datalist>
+              <label className={`${btnGhost} cursor-pointer`}>
+                <Plus className="w-4 h-4" /> Add photo or document
+                <input
+                  type="file"
+                  multiple
+                  accept={PLOT_DOC_ACCEPT}
+                  className="hidden"
+                  onChange={(e) => {
+                    const picked = Array.from(e.target.files || [])
+                    const bad = picked.map(plotDocumentProblem).find(Boolean)
+                    if (bad) setError(bad)
+                    const last = staged[staged.length - 1]?.section || ''
+                    setStaged((l) => [...l, ...picked.filter((file) => !plotDocumentProblem(file)).map((file, n) => ({ key: `${Date.now()}-${n}-${file.name}`, section: last, title: file.name.replace(/\.[^.]+$/, ''), file }))])
+                    e.target.value = ''
+                  }}
+                />
+              </label>
+            </section>
+          )}
 
           <section className="space-y-3">
             <SectionTitle>Project</SectionTitle>

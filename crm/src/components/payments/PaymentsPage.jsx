@@ -177,7 +177,7 @@ function RecordPaymentForm({ leads, properties, onSaved, onCancel, actor }) {
               onChange={set('paymentFor')}
               options={forList.options}
               onCreate={forList.add}
-              onDelete={forList.remove}
+              onDelete={forList.remove} onRename={forList.rename}
               hint="Type to add a new type"
             />
             <div>
@@ -196,7 +196,7 @@ function RecordPaymentForm({ leads, properties, onSaved, onCancel, actor }) {
               onChange={set('mode')}
               options={modeList.options}
               onCreate={modeList.add}
-              onDelete={modeList.remove}
+              onDelete={modeList.remove} onRename={modeList.rename}
             />
             <div>
               <label htmlFor="rp-ref" className={labelCls}>Reference no.</label>

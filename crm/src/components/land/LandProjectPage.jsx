@@ -11,6 +11,8 @@ import PlotDrawer from './PlotDrawer'
 import PriceLogTab from './PriceLogTab'
 import DocumentLogTab from './DocumentLogTab'
 import CustomersTab from './CustomersTab'
+import ProjectFilesTab from './ProjectFilesTab'
+import ProjectNotesTab from './ProjectNotesTab'
 import { OverviewTab, ProjectPaymentsTab, ProjectCommissionTab } from './ProjectTabs'
 
 const TABS = [
@@ -19,6 +21,8 @@ const TABS = [
   { id: 'customers', label: 'Customers' },
   { id: 'price', label: 'Price log' },
   { id: 'documents', label: 'Documents' },
+  { id: 'files', label: 'Photos & files' },
+  { id: 'notes', label: 'Notes' },
   { id: 'payments', label: 'Payments' },
   { id: 'commission', label: 'Commission' },
 ]
@@ -70,7 +74,7 @@ export default function LandProjectPage({ onShowToast }) {
   }
 
   const s = project.plotSummary
-  const counts = { plots: s.total, price: project.priceLogCount, documents: project.docCount }
+  const counts = { plots: s.total, price: project.priceLogCount, documents: project.docCount, files: project.fileCount, notes: project.noteCount }
 
   return (
     <div className="space-y-5 pb-10 max-w-[1500px] mx-auto">
@@ -132,10 +136,18 @@ export default function LandProjectPage({ onShowToast }) {
       </div>
 
       {tab === 'overview' && <OverviewTab project={project} landowner={landowner} vendor={vendor} brokers={brokers} />}
+      {tab === 'overview' && project.fileCount > 0 && (
+        <section className="space-y-3">
+          <h2 className="text-sm font-bold text-slate-900">Photos &amp; files</h2>
+          <ProjectFilesTab project={project} canEdit={false} />
+        </section>
+      )}
       {tab === 'plots' && (plotsState.loading && !plotsState.data ? <LoadingBlock label="Loading plots…" /> : plotsState.error && !plotsState.data ? <ErrorBlock message={plotsState.error} onRetry={plotsState.reload} /> : <PlotsTab project={project} plots={plots} canEdit={canEdit} onOpen={(id) => openPlot(id)} onChanged={refresh} onProjectChanged={projectState.reload} onShowToast={onShowToast} />)}
       {tab === 'customers' && <CustomersTab project={project} plots={plots} canEdit={canEdit} onOpenPlot={openPlot} onChanged={refresh} onShowToast={onShowToast} />}
       {tab === 'price' && <PriceLogTab project={project} canEdit={canEdit} onChanged={projectState.reload} onShowToast={onShowToast} />}
       {tab === 'documents' && <DocumentLogTab project={project} plots={plots} canEdit={canEdit} onChanged={projectState.reload} onShowToast={onShowToast} />}
+      {tab === 'files' && <ProjectFilesTab project={project} canEdit={canEdit} onChanged={projectState.reload} onShowToast={onShowToast} />}
+      {tab === 'notes' && <ProjectNotesTab project={project} canEdit={canEdit} onChanged={projectState.reload} onShowToast={onShowToast} />}
       {tab === 'payments' && <ProjectPaymentsTab project={project} plots={plots} canEdit={canEdit} onOpenPlot={openPlot} onChanged={refresh} onShowToast={onShowToast} />}
       {tab === 'commission' && <ProjectCommissionTab project={project} plots={plots} canEdit={canEdit} onOpenPlot={openPlot} onChanged={refresh} onShowToast={onShowToast} />}
 

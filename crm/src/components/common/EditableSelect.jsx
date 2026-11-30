@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect, useId, useMemo } from 'react'
-import { ChevronDown, Check, Plus, Trash2, Search, Loader2 } from 'lucide-react'
+import { ChevronDown, Check, Plus, Trash2, Search, Loader2, Pencil, X } from 'lucide-react'
 import { useDialog } from '../../context/DialogContext'
 
 /**
@@ -11,6 +11,7 @@ import { useDialog } from '../../context/DialogContext'
  *  - options: string[]
  *  - onCreate(value) → Promise<string>   (omit to disable creating)
  *  - onDelete(value) → Promise<void>     (omit to disable deleting)
+ *  - onRename(from, to) → Promise<string> (omit to disable renaming)
  *  - placeholder, required, disabled, id
  */
 export default function EditableSelect({
@@ -20,6 +21,7 @@ export default function EditableSelect({
   options = [],
   onCreate,
   onDelete,
+  onRename,
   placeholder = 'Select…',
   required = false,
   disabled = false,
@@ -35,6 +37,7 @@ export default function EditableSelect({
   const [active, setActive] = useState(0)
   const [busy, setBusy] = useState(null)
   const [error, setError] = useState(null)
+  const [renaming, setRenaming] = useState(null) // { from, to }
   const rootRef = useRef(null)
   const searchRef = useRef(null)
 
@@ -79,6 +82,23 @@ export default function EditableSelect({
       choose(saved || v)
     } catch (err) {
       setError(err.message || 'Could not add option')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const saveRename = async () => {
+    const { from, to } = renaming
+    const next = to.trim()
+    if (!next || next === from) return setRenaming(null)
+    setBusy(from)
+    setError(null)
+    try {
+      const saved = await onRename(from, next)
+      if (from === value) onChange?.(saved || next)
+      setRenaming(null)
+    } catch (err) {
+      setError(err.message || 'Could not rename option')
     } finally {
       setBusy(null)
     }
@@ -202,10 +222,49 @@ export default function EditableSelect({
                     active === idx ? 'bg-slate-100' : ''
                   }`}
                 >
+                  {renaming?.from === row.value ? (
+                    <span className="flex items-center gap-1 w-full" onClick={(e) => e.stopPropagation()}>
+                      <input
+                        autoFocus
+                        value={renaming.to}
+                        onChange={(e) => setRenaming({ ...renaming, to: e.target.value })}
+                        onKeyDown={(e) => {
+                          e.stopPropagation()
+                          if (e.key === 'Enter') {
+                            e.preventDefault()
+                            saveRename()
+                          } else if (e.key === 'Escape') setRenaming(null)
+                        }}
+                        maxLength={80}
+                        aria-label={`New name for ${row.value}`}
+                        className="flex-1 min-w-0 px-2 py-1 text-sm bg-white border border-[#0F3D2E] rounded-md focus:outline-none"
+                      />
+                      <button type="button" onClick={saveRename} className="p-1 rounded-md text-[#0F3D2E] hover:bg-[#E2EDE8]" aria-label="Save name">
+                        {busy === row.value ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                      </button>
+                      <button type="button" onClick={() => setRenaming(null)} className="p-1 rounded-md text-slate-400 hover:bg-slate-100" aria-label="Cancel rename">
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </span>
+                  ) : (
+                    <>
                   <span className="flex items-center gap-2 min-w-0">
                     <Check className={`w-4 h-4 shrink-0 ${row.value === value ? 'text-[#0F3D2E]' : 'text-transparent'}`} />
                     <span className="truncate text-slate-800">{row.value}</span>
                   </span>
+                  {onRename && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        setRenaming({ from: row.value, to: row.value })
+                      }}
+                      className="p-1 rounded-md text-slate-400 hover:text-[#0F3D2E] hover:bg-[#E2EDE8] opacity-100 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100"
+                      aria-label={`Rename option ${row.value}`}
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                   {onDelete && (
                     <button
                       type="button"
@@ -216,6 +275,8 @@ export default function EditableSelect({
                     >
                       {busy === row.value ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
                     </button>
+                  )}
+                    </>
                   )}
                 </li>
               ),

@@ -90,7 +90,7 @@ function DocumentModal({ project, plots, doc, onClose, onSaved }) {
       <form id="doc-form" onSubmit={submit} className="space-y-4" noValidate>
         <FormError message={error} />
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <EditableSelect label="Document type" required value={f.docType} onChange={set('docType')} options={types.options} onCreate={types.add} onDelete={types.remove} placeholder="e.g. Sale deed" />
+          <EditableSelect label="Document type" required value={f.docType} onChange={set('docType')} options={types.options} onCreate={types.add} onDelete={types.remove} onRename={types.rename} placeholder="e.g. Sale deed" />
           <Field label="Status" htmlFor="dl-status">
             <SelectInput id="dl-status" value={f.status} onChange={set('status')} options={DOC_STATUSES} />
           </Field>

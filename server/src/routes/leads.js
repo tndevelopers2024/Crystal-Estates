@@ -15,6 +15,7 @@ import {
 } from '../lib/customers.js'
 import { BROKER_PAYMENTS, logBroker } from '../lib/brokers.js'
 import { loadCentralPayments } from '../lib/centralPayments.js'
+import { plotFor, logPlotEvent } from '../lib/plotLog.js'
 import { resolvePlotLink, plotFieldsOf, mirrorPaymentToPlot, logPlotPaymentChange, countsAsReceived } from '../lib/paymentLinks.js'
 
 const router = Router()
@@ -405,6 +406,9 @@ router.post('/', async (req, res) => {
       email,
       property,
       propertyId,
+      plotUid = '',
+      plotNo = '',
+      phase = '',
       stage = 'new',
       source = 'Website',
       budget = 0,
@@ -427,6 +431,14 @@ router.post('/', async (req, res) => {
     const db = await getDb()
     const id = `lead-${Date.now()}`
     const numBudget = Number(budget) || 0
+
+    // Project and plot are optional; a plot named here must be a real plot of that project
+    let plotLink = null
+    if (String(plotNo || '').trim()) {
+      const pl = await resolvePlotLink(db, { propertyId, plotUid, plotNo, phase })
+      if (pl.error) return res.status(400).json({ success: false, error: pl.error.replace('this payment is for', 'this lead is interested in') })
+      plotLink = pl.link
+    }
 
     // Build initial activity logs
     const initialActivities = Array.isArray(activity) && activity.length > 0
@@ -483,7 +495,7 @@ router.post('/', async (req, res) => {
       }
     }
 
-    const leadProperty = (property || '').trim() || 'General Enquiry'
+    const leadProperty = (property || '').trim() || plotLink?.property || 'General Enquiry'
 
     const newLead = {
       id,
@@ -491,14 +503,15 @@ router.post('/', async (req, res) => {
       phone: (phone || '').trim(),
       email: (email || '').trim(),
       property: leadProperty,
-      propertyId: propertyId || null,
+      propertyId: plotLink?.propertyId || propertyId || null,
+      ...(plotLink ? { plotUid: plotLink.plotUid, plotNo: plotLink.plotNo, phase: plotLink.phase } : {}),
       stage: stage.toLowerCase().replace(/\s+/g, ''),
       source: source || 'Walk-in',
       budget: numBudget,
       budgetFormatted: budgetFormatted || formatCurrency(numBudget),
       assignedAgent: leadAgent,
       requirement: requirement || (leadProperty !== 'General Enquiry' ? `${leadProperty} - Plot/Unit` : 'Plot/Unit'),
-      unit: unit || 'Not allotted',
+      unit: plotLink ? `Plot ${plotLink.plotNo}` : unit || 'Not allotted',
       followUpDate: followUpDate || 'Today',
       advanceReceived: advanceReceived || null,
       notes: notes || '',
@@ -511,6 +524,29 @@ router.post('/', async (req, res) => {
 
     await db.collection('leads').insertOne(newLead)
     delete newLead._id
+
+    // The plot's own history records who is interested in it
+    if (plotLink) {
+      await safely(async () => {
+        const actor = await actorFromRequest(req)
+        await db.collection('plot_activity').insertOne({
+          id: `pa-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          propertyId: plotLink.propertyId,
+          propertyName: plotLink.property,
+          phase: plotLink.phase,
+          plotUid: plotLink.plotUid,
+          plotNo: plotLink.plotNo,
+          type: 'note',
+          title: `Lead added: ${newLead.name} is interested in this plot`,
+          note: [newLead.phone, `Source: ${newLead.source}`].filter(Boolean).join(' · '),
+          leadId: id,
+          customerName: newLead.name,
+          changes: [],
+          actor,
+          createdAt: new Date(),
+        })
+      })
+    }
 
     // Leads created straight into a contacted stage get their customer profile now
     let createdLead = newLead
@@ -726,7 +762,7 @@ router.post('/:id/payments', async (req, res) => {
 router.post('/:id/followups', async (req, res) => {
   try {
     const { id } = req.params
-    const { type = 'Call', when = 'Tomorrow, 11:00 am', note = '' } = req.body
+    const { type = 'Call', when = 'Tomorrow, 11:00 am', note = '', propertyId: fuPropertyId, plotUid: fuPlotUid, plotNo: fuPlotNo, phase: fuPhase } = req.body
 
     const db = await getDb()
     const lead = await db.collection('leads').findOne({ id }, { projection: { _id: 0 } })
@@ -734,12 +770,16 @@ router.post('/:id/followups', async (req, res) => {
       return res.status(404).json({ success: false, error: 'Lead not found' })
     }
 
+    // The plot this follow-up is about: the one chosen, else the lead's own plot
+    const fuPlot = await plotFor(db, lead, { propertyId: fuPropertyId, plotUid: fuPlotUid, plotNo: fuPlotNo, phase: fuPhase })
+
     const followUp = {
       id: `fu-${Date.now()}`,
       type,
       title: note.trim() || `Follow-up ${type} with ${lead.name}`,
       when,
       completed: false,
+      ...(fuPlot ? { propertyId: fuPlot.propertyId, plotUid: fuPlot.plotUid, plotNo: fuPlot.plotNo, phase: fuPlot.phase } : {}),
       createdAt: new Date(),
     }
 
@@ -768,12 +808,19 @@ router.post('/:id/followups', async (req, res) => {
         {
           type: followUpActivityType(type),
           title: `${type} follow-up scheduled for ${when}`,
-          details: followUp.title,
+          details: [followUp.title, fuPlot && `Plot ${fuPlot.plotNo}, ${fuPlot.property}`].filter(Boolean).join(' · '),
+          propertyId: fuPlot?.propertyId,
+          property: fuPlot?.property,
           meta: { followUpId: followUp.id, when },
         },
         await actorFromRequest(req),
       ),
     )
+    if (fuPlot) {
+      await safely(async () =>
+        logPlotEvent(db, fuPlot, { type: 'note', title: `${type} follow-up scheduled with ${lead.name} for ${when}`, note: followUp.title, leadId: lead.id, customerId: lead.customerId, customerName: lead.name, refs: { followUpId: followUp.id, activityKind: 'follow_up' } }, await actorFromRequest(req)),
+      )
+    }
 
     const updatedLead = await db.collection('leads').findOne({ id }, { projection: { _id: 0 } })
 
@@ -812,6 +859,16 @@ router.patch('/:id/followups/:fuId/toggle', async (req, res) => {
     )
 
     const toggled = followUps.find((fu) => fu.id === fuId)
+    if (toggled?.plotNo) {
+      await safely(async () =>
+        logPlotEvent(
+          db,
+          { propertyId: toggled.propertyId, property: lead.property, plotUid: toggled.plotUid, plotNo: toggled.plotNo, phase: toggled.phase },
+          { type: 'note', title: `${toggled.type || 'Follow-up'} with ${lead.name} ${toggled.completed ? 'completed' : 'reopened'}`, note: [toggled.title, toggled.when && `Planned for ${toggled.when}`].filter(Boolean).join(' · '), leadId: lead.id, customerId: lead.customerId, customerName: lead.name, refs: { followUpId: toggled.id, activityKind: 'follow_up' } },
+          await actorFromRequest(req),
+        ),
+      )
+    }
     if (toggled) {
       await safely(async () =>
         logForLead(

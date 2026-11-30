@@ -75,8 +75,8 @@ export function EditPaymentModal({ payment, onClose, onSaved, properties = [] })
           <Field label="Payment date" htmlFor="ep-date" required>
             <TextInput id="ep-date" type="date" value={f.paidOn} onChange={set('paidOn')} />
           </Field>
-          <EditableSelect label="Payment for" value={f.paymentFor} onChange={set('paymentFor')} options={forList.options} onCreate={forList.add} onDelete={forList.remove} />
-          <EditableSelect label="Mode" value={f.mode} onChange={set('mode')} options={modeList.options} onCreate={modeList.add} onDelete={modeList.remove} />
+          <EditableSelect label="Payment for" value={f.paymentFor} onChange={set('paymentFor')} options={forList.options} onCreate={forList.add} onDelete={forList.remove} onRename={forList.rename} />
+          <EditableSelect label="Mode" value={f.mode} onChange={set('mode')} options={modeList.options} onCreate={modeList.add} onDelete={modeList.remove} onRename={modeList.rename} />
           <Field label="Reference / transaction no." htmlFor="ep-ref">
             <TextInput id="ep-ref" value={f.referenceNo} onChange={set('referenceNo')} maxLength={60} />
           </Field>

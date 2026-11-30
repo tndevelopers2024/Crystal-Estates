@@ -603,6 +603,17 @@ export async function addOption(list, value) {
   return data
 }
 
+export async function renameOption(list, from, to) {
+  const res = await fetch(getApiUrl(`/api/crm-options/${encodeURIComponent(list)}`), {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ from, to }),
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(data.error || `Failed to rename option: HTTP ${res.status}`)
+  return data
+}
+
 export async function deleteOption(list, value) {
   const res = await fetch(getApiUrl(`/api/crm-options/${encodeURIComponent(list)}`), {
     method: 'DELETE',

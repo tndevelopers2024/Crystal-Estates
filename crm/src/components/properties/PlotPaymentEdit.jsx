@@ -63,7 +63,7 @@ export default function PlotPaymentEdit({ payment, onClose, onSaved }) {
           <Field label="Paid on" htmlFor="epp-date">
             <TextInput id="epp-date" type="date" value={f.paidOn} onChange={set('paidOn')} />
           </Field>
-          <EditableSelect label="Mode" value={f.mode} onChange={set('mode')} options={modes.options} onCreate={modes.add} onDelete={modes.remove} />
+          <EditableSelect label="Mode" value={f.mode} onChange={set('mode')} options={modes.options} onCreate={modes.add} onDelete={modes.remove} onRename={modes.rename} />
           <Field label="Reference / transaction no." htmlFor="epp-ref">
             <TextInput id="epp-ref" value={f.referenceNo} onChange={set('referenceNo')} maxLength={60} />
           </Field>

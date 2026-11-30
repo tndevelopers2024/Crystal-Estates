@@ -40,7 +40,7 @@ function CommissionPaymentForm({ owner, payment, onSaved, onCancel }) {
         <Field label="Date" htmlFor="cp-date" required>
           <TextInput id="cp-date" type="date" value={f.date} onChange={set('date')} />
         </Field>
-        <EditableSelect label="Mode" value={f.mode} onChange={set('mode')} options={modes.options} onCreate={modes.add} onDelete={modes.remove} placeholder="e.g. UPI" />
+        <EditableSelect label="Mode" value={f.mode} onChange={set('mode')} options={modes.options} onCreate={modes.add} onDelete={modes.remove} onRename={modes.rename} placeholder="e.g. UPI" />
         <Field label="Reference no." htmlFor="cp-ref">
           <TextInput id="cp-ref" value={f.referenceNo} onChange={set('referenceNo')} maxLength={60} />
         </Field>

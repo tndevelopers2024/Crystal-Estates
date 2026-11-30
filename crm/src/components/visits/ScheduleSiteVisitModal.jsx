@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react'
 import { X, Calendar, Clock, ChevronDown, MapPin, Building2, Car, User, Phone, Mail } from 'lucide-react'
+import SearchSelect from '../common/SearchSelect'
+import { ensurePlotUids, statusGroup } from '../../lib/plotUtils'
 
 const VISIT_TIME_SLOTS = [
   '09:00 AM',
@@ -83,6 +85,7 @@ export default function ScheduleSiteVisitModal({
 
   const [propertyId, setPropertyId] = useState('')
   const [propertyName, setPropertyName] = useState('')
+  const [plotUid, setPlotUid] = useState('')
   const [location, setLocation] = useState('')
   const [visitDate, setVisitDate] = useState(getTomorrowDateString())
   const [visitTime, setVisitTime] = useState('11:00 AM')
@@ -120,6 +123,7 @@ export default function ScheduleSiteVisitModal({
     setPropertyId(fallbackProp?.id || '')
     setPropertyName(fallbackProp?.name || visit?.property || '')
     setLocation(visit?.location || fallbackProp?.location || 'Chennai')
+    setPlotUid(visit?.plotUid || targetLead?.plotUid || '')
 
     setVisitDate(visit?.visitDate || getTomorrowDateString())
     setVisitTime(normalizeTimeSlot(visit?.visitTime))
@@ -153,6 +157,7 @@ export default function ScheduleSiteVisitModal({
   }
 
   const handlePropertySelect = (selectedId) => {
+    setPlotUid('')
     const matched = propertyList.find((p) => p.id === selectedId)
     if (matched) {
       setPropertyId(matched.id)
@@ -163,6 +168,10 @@ export default function ScheduleSiteVisitModal({
       setPropertyName(selectedId)
     }
   }
+
+  const chosenProperty = propertyList.find((p) => p.id === propertyId)
+  const plotList = ensurePlotUids(chosenProperty?.plots || [])
+  const chosenPlot = plotList.find((p) => p.uid === plotUid || (!plotUid && visit?.plotNo && String(p.plotNo) === String(visit.plotNo)))
 
   if (!isOpen) return null
   if (!isEditing && !activeLead && leads.length === 0) return null
@@ -194,6 +203,9 @@ export default function ScheduleSiteVisitModal({
         leadId: finalLeadId,
         propertyId: propertyId || undefined,
         property: propertyName,
+        plotUid: chosenPlot?.uid || undefined,
+        plotNo: chosenPlot?.plotNo != null ? String(chosenPlot.plotNo) : undefined,
+        phase: chosenPlot?.phase || undefined,
         location: location.trim() || 'Chennai',
         date: visitDate,
         time: visitTime,
@@ -353,6 +365,19 @@ export default function ScheduleSiteVisitModal({
               />
             </div>
           </div>
+
+          {/* Plot (optional) */}
+          {plotList.length > 0 && (
+            <SearchSelect
+              label="Plot (optional)"
+              value={chosenPlot?.uid || ''}
+              onChange={(uid) => setPlotUid(uid || '')}
+              options={plotList.map((pl) => ({ value: pl.uid, label: `Plot ${pl.plotNo}${pl.phase ? ` · ${pl.phase}` : ''}`, sub: [statusGroup(pl.status), pl.area].filter(Boolean).join(' · ') }))}
+              placeholder="Which plot will they see?"
+              clearable
+              emptyText="No plots"
+            />
+          )}
 
           {/* Visit Date & Time */}
           <div className="grid grid-cols-2 gap-3">

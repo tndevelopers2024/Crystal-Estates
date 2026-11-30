@@ -478,11 +478,11 @@ export default function CustomerProfilePage({ properties = [], onShowToast }) {
                   <li key={`${i.propertyId}-${i.property}`} className="flex items-center justify-between gap-2 text-sm">
                     <span className="min-w-0">
                       <span className="block font-semibold text-slate-800 truncate">{propertyName(i.propertyId, i.property)}</span>
-                      {i.unit && <span className="block text-xs text-slate-500">{i.unit}</span>}
+                      {(i.plotNo || i.unit) && <span className="block text-xs text-slate-500">{i.plotNo ? `Plot ${i.plotNo}${i.phase ? ` · ${i.phase}` : ""}` : i.unit}</span>}
                     </span>
                     {i.propertyId && (
-                      <Link to={`/properties/${i.propertyId}/plots`} className="text-xs font-semibold text-[#0F3D2E] inline-flex items-center gap-1 shrink-0">
-                        Plots <ExternalLink className="w-3 h-3" />
+                      <Link to={`/properties/${i.propertyId}/plots${i.plotNo ? `?${i.plotUid ? `plot=${encodeURIComponent(i.plotUid)}&` : ""}plotNo=${encodeURIComponent(i.plotNo)}` : ""}`} className="text-xs font-semibold text-[#0F3D2E] inline-flex items-center gap-1 shrink-0">
+                        {i.plotNo ? "Open plot" : "Plots"} <ExternalLink className="w-3 h-3" />
                       </Link>
                     )}
                   </li>
@@ -596,7 +596,7 @@ export default function CustomerProfilePage({ properties = [], onShowToast }) {
                           .filter(Boolean)
                           .join(' · ')}
                       </span>
-                      {p.note && <span className="block text-xs text-slate-600 mt-0.5">{p.note}</span>}
+                      {p.note && <span className="block text-xs text-slate-600 mt-0.5">{p.noteLabel && p.noteLabel !== 'Note' ? `${p.noteLabel}: ` : ''}{p.note}</span>}
                     </span>
                     <span className="flex items-center gap-1.5 shrink-0">
                       <span className="font-bold text-slate-900 tabular-nums">{formatRupees(p.amount)}</span>

@@ -106,6 +106,30 @@ export async function replaceLandDocumentFile(docId, file, { onProgress, onStage
   return sendMultipart('PUT', `/api/land/documents/${id(docId)}/file`, form, onProgress)
 }
 
+/* Project files (photos and documents in sections / phases) and notes */
+export const listProjectFiles = (projectId) => call(`/projects/${id(projectId)}/files`)
+export const addProjectSection = (projectId, title) => call(`/projects/${id(projectId)}/sections`, { method: 'POST', body: { title } })
+export const renameProjectSection = (sectionId, title) => call(`/sections/${id(sectionId)}`, { method: 'PATCH', body: { title } })
+export const deleteProjectSection = (sectionId) => call(`/sections/${id(sectionId)}`, { method: 'DELETE' })
+export const updateProjectFile = (fileId, patch) => call(`/files/${id(fileId)}`, { method: 'PATCH', body: patch })
+export const deleteProjectFile = (fileId) => call(`/files/${id(fileId)}`, { method: 'DELETE' })
+export async function uploadProjectFile(projectId, { title, sectionId }, file, { onProgress } = {}) {
+  const problem = plotDocumentProblem(file)
+  if (problem) throw new Error(problem)
+  const packed = await compressForUpload(file)
+  const form = new FormData()
+  form.append('title', title || '')
+  form.append('sectionId', sectionId || '')
+  form.append('originalName', file.name)
+  form.append('originalSize', String(packed.originalSize))
+  form.append('file', packed.file, packed.file.name)
+  return sendMultipart('POST', `/api/land/projects/${id(projectId)}/files`, form, onProgress)
+}
+export const listProjectNotes = (projectId) => call(`/projects/${id(projectId)}/notes`)
+export const addProjectNote = (projectId, note) => call(`/projects/${id(projectId)}/notes`, { method: 'POST', body: note })
+export const updateProjectNote = (noteId, patch) => call(`/project-notes/${id(noteId)}`, { method: 'PATCH', body: patch })
+export const deleteProjectNote = (noteId) => call(`/project-notes/${id(noteId)}`, { method: 'DELETE' })
+
 /** Layout plan (reference drawing of a project) */
 export async function uploadLayoutPlan(projectId, file, { onProgress, onStage } = {}) {
   const problem = plotDocumentProblem(file)
@@ -128,6 +152,7 @@ async function blobUrl(path) {
   }
   return URL.createObjectURL(await res.blob())
 }
+export const projectFileBlobUrl = (fileId) => blobUrl(`/files/${id(fileId)}/file`)
 export const landDocumentBlobUrl = (docId) => blobUrl(`/documents/${id(docId)}/file`)
 export const layoutPlanBlobUrl = (projectId) => blobUrl(`/projects/${id(projectId)}/layout`)
 

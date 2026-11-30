@@ -261,6 +261,9 @@ router.get('/projects/:id', wrap(async (req, res) => {
   const ids = [project.landownerId, project.vendorId, ...project.brokerIds].filter(Boolean)
   const found = ids.length ? await db.collection(C.parties).find({ id: { $in: ids } }, { projection: { _id: 0 } }).toArray() : []
   const byId = new Map(found.map((p) => [p.id, p]))
+  const [fileCount, noteCount] = await Promise.all([db.collection(C.files).countDocuments({ projectId: project.id }), db.collection(C.pnotes).countDocuments({ projectId: project.id })])
+  project.fileCount = fileCount
+  project.noteCount = noteCount
   ok(res, {
     project,
     landowner: byId.get(project.landownerId) || null,
@@ -292,8 +295,10 @@ router.delete('/projects/:id', wrap(async (req, res) => {
   if (pay || comm) return fail(res, `This project has ${pay} customer payment${pay === 1 ? '' : 's'} and ${comm} commission payment${comm === 1 ? '' : 's'} recorded. Delete those first (or keep the project).`, 409)
   const docs = await db.collection(C.docs).find({ projectId: project.id }, { projection: { fileId: 1 } }).toArray()
   for (const d of docs) if (d.fileId) await dropFile(db, d.fileId)
+  const extra = await db.collection(C.files).find({ projectId: project.id }, { projection: { fileId: 1 } }).toArray()
+  for (const d of extra) if (d.fileId) await dropFile(db, d.fileId)
   if (project.layout?.fileId) await dropFile(db, project.layout.fileId)
-  await Promise.all([C.plots, C.price, C.docs, C.logs].map((c) => db.collection(c).deleteMany({ projectId: project.id })))
+  await Promise.all([C.plots, C.price, C.docs, C.logs, C.sections, C.files, C.pnotes].map((c) => db.collection(c).deleteMany({ projectId: project.id })))
   await db.collection(C.projects).deleteOne({ id: project.id })
   ok(res)
 }))
@@ -490,6 +495,160 @@ router.delete('/documents/:id', wrap(async (req, res) => {
   const doc = await db.collection(C.docs).findOneAndDelete({ id: req.params.id })
   if (!doc) return fail(res, 'Document not found.', 404)
   if (doc.fileId) await dropFile(db, doc.fileId)
+  ok(res)
+}))
+
+/* ═════════════════════ Project files (photos and documents in sections / phases) ═════════════════════ */
+
+const publicFile = ({ fileId, ...f }) => f
+
+router.get('/projects/:id/files', wrap(async (req, res) => {
+  const db = await getDb()
+  const [sections, files] = await Promise.all([
+    db.collection(C.sections).find({ projectId: req.params.id }, { projection: { _id: 0 } }).sort({ order: 1, createdAt: 1 }).toArray(),
+    db.collection(C.files).find({ projectId: req.params.id }, { projection: { _id: 0 } }).sort({ createdAt: 1 }).toArray(),
+  ])
+  ok(res, { sections, files: files.map(publicFile) })
+}))
+
+router.post('/projects/:id/sections', wrap(async (req, res) => {
+  const db = await getDb()
+  const project = await db.collection(C.projects).findOne({ id: req.params.id })
+  if (!project) return fail(res, 'Project not found.', 404)
+  const title = text(req.body?.title, 80)
+  if (!title) return fail(res, 'Give the section a title, e.g. Phase 1.')
+  if (await db.collection(C.sections).findOne({ projectId: project.id, title: exactName(title) })) return fail(res, `There is already a section called “${title}”.`, 409)
+  const count = await db.collection(C.sections).countDocuments({ projectId: project.id })
+  const section = { id: newId('lsec'), projectId: project.id, title, order: count + 1, createdAt: new Date(), by: actorOf(req) }
+  await db.collection(C.sections).insertOne({ ...section })
+  ok(res, { section }, 201)
+}))
+
+router.patch('/sections/:id', wrap(async (req, res) => {
+  const db = await getDb()
+  const existing = await db.collection(C.sections).findOne({ id: req.params.id })
+  if (!existing) return fail(res, 'Section not found.', 404)
+  const title = text(req.body?.title, 80)
+  if (!title) return fail(res, 'The section needs a title.')
+  if (await db.collection(C.sections).findOne({ projectId: existing.projectId, id: { $ne: existing.id }, title: exactName(title) })) return fail(res, `There is already a section called “${title}”.`, 409)
+  await db.collection(C.sections).updateOne({ id: existing.id }, { $set: { title, updatedAt: new Date() } })
+  ok(res, { section: await db.collection(C.sections).findOne({ id: existing.id }, { projection: { _id: 0 } }) })
+}))
+
+// Deleting a section keeps its files: they move to "No section"
+router.delete('/sections/:id', wrap(async (req, res) => {
+  const db = await getDb()
+  const existing = await db.collection(C.sections).findOne({ id: req.params.id })
+  if (!existing) return fail(res, 'Section not found.', 404)
+  await db.collection(C.files).updateMany({ sectionId: existing.id }, { $set: { sectionId: null } })
+  await db.collection(C.sections).deleteOne({ id: existing.id })
+  ok(res)
+}))
+
+router.post('/projects/:id/files', single, wrap(async (req, res) => {
+  const db = await getDb()
+  const project = await db.collection(C.projects).findOne({ id: req.params.id })
+  if (!project) return fail(res, 'Project not found.', 404)
+  const type = req.file?.buffer && sniff(req.file.buffer)
+  if (!type) return fail(res, 'Choose a PDF, JPG or PNG file.')
+  const sectionId = norm(req.body?.sectionId)
+  if (sectionId && !(await db.collection(C.sections).findOne({ id: sectionId, projectId: project.id }))) return fail(res, 'That section is not in this project.')
+  const name = cleanName(req.body.originalName || req.file.originalname, type.ext)
+  const title = text(req.body?.title, 120) || name.replace(/\.[a-z0-9]+$/i, '')
+  const stored = await storeFile(db, req.file.buffer, name, type.mime)
+  const file = {
+    id: newId('lf'),
+    projectId: project.id,
+    sectionId: sectionId || null,
+    title,
+    kind: type.mime.startsWith('image/') ? 'image' : 'document',
+    name,
+    mime: type.mime,
+    ext: type.ext,
+    size: req.file.buffer.length,
+    originalSize: Math.max(Number(req.body.originalSize) || 0, req.file.buffer.length),
+    fileId: stored.fileId,
+    encoding: stored.encoding,
+    createdAt: new Date(),
+    by: actorOf(req),
+  }
+  await db.collection(C.files).insertOne({ ...file })
+  ok(res, { file: publicFile(file) }, 201)
+}))
+
+router.patch('/files/:id', wrap(async (req, res) => {
+  const db = await getDb()
+  const existing = await db.collection(C.files).findOne({ id: req.params.id })
+  if (!existing) return fail(res, 'File not found.', 404)
+  const set = { updatedAt: new Date() }
+  if (req.body?.title !== undefined) {
+    const title = text(req.body.title, 120)
+    if (!title) return fail(res, 'The file needs a title.')
+    set.title = title
+  }
+  if (req.body?.sectionId !== undefined) {
+    const sectionId = norm(req.body.sectionId)
+    if (sectionId && !(await db.collection(C.sections).findOne({ id: sectionId, projectId: existing.projectId }))) return fail(res, 'That section is not in this project.')
+    set.sectionId = sectionId || null
+  }
+  await db.collection(C.files).updateOne({ id: existing.id }, { $set: set })
+  ok(res, { file: publicFile(await db.collection(C.files).findOne({ id: existing.id }, { projection: { _id: 0 } })) })
+}))
+
+router.get('/files/:id/file', wrap(async (req, res) => {
+  const db = await getDb()
+  const doc = await db.collection(C.files).findOne({ id: req.params.id })
+  if (!doc?.fileId) return fail(res, 'File not found.', 404)
+  sendStored(res, await readPlotDocumentFile(db, doc), doc, req.query.download === '1')
+}))
+
+router.delete('/files/:id', wrap(async (req, res) => {
+  const db = await getDb()
+  const doc = await db.collection(C.files).findOneAndDelete({ id: req.params.id })
+  if (!doc) return fail(res, 'File not found.', 404)
+  if (doc.fileId) await dropFile(db, doc.fileId)
+  ok(res)
+}))
+
+/* ═════════════════════ Project notes ═════════════════════ */
+
+router.get('/projects/:id/notes', wrap(async (req, res) => {
+  const db = await getDb()
+  ok(res, { notes: await db.collection(C.pnotes).find({ projectId: req.params.id }, { projection: { _id: 0 } }).sort({ pinned: -1, createdAt: -1 }).toArray() })
+}))
+
+router.post('/projects/:id/notes', wrap(async (req, res) => {
+  const db = await getDb()
+  const project = await db.collection(C.projects).findOne({ id: req.params.id })
+  if (!project) return fail(res, 'Project not found.', 404)
+  const note = text(req.body?.note, 4000)
+  if (!note) return fail(res, 'Write the note first.')
+  const doc = { id: newId('lpn'), projectId: project.id, title: text(req.body?.title, 120), note, pinned: Boolean(req.body?.pinned), createdAt: new Date(), updatedAt: new Date(), by: actorOf(req) }
+  await db.collection(C.pnotes).insertOne({ ...doc })
+  ok(res, { note: doc }, 201)
+}))
+
+router.patch('/project-notes/:id', wrap(async (req, res) => {
+  const db = await getDb()
+  const existing = await db.collection(C.pnotes).findOne({ id: req.params.id })
+  if (!existing) return fail(res, 'Note not found.', 404)
+  const set = { updatedAt: new Date(), editedBy: actorOf(req) }
+  if (req.body?.note !== undefined) {
+    const note = text(req.body.note, 4000)
+    if (!note) return fail(res, 'The note cannot be empty.')
+    set.note = note
+  }
+  if (req.body?.title !== undefined) set.title = text(req.body.title, 120)
+  if (req.body?.pinned !== undefined) set.pinned = Boolean(req.body.pinned)
+  await db.collection(C.pnotes).updateOne({ id: existing.id }, { $set: set })
+  ok(res, { note: await db.collection(C.pnotes).findOne({ id: existing.id }, { projection: { _id: 0 } }) })
+}))
+
+router.delete('/project-notes/:id', wrap(async (req, res) => {
+  const db = await getDb()
+  const existing = await db.collection(C.pnotes).findOne({ id: req.params.id })
+  if (!existing) return fail(res, 'Note not found.', 404)
+  await db.collection(C.pnotes).deleteOne({ id: existing.id })
   ok(res)
 }))
 
