@@ -17,9 +17,9 @@ import {
   shortRupees,
   rupees,
   fmtDate,
-  downloadCsv,
   toDate,
 } from '../../lib/analytics'
+import { exportTableExcel } from '../../lib/exportApi'
 
 const RANGES = [
   { id: 30, label: 'Last 30 days', months: 3 },
@@ -76,40 +76,71 @@ export default function ReportsView({ leads = [], visits = [], loading = false }
     }
   }, [leads, visits, pay.payments, range, showMoney])
 
+  const isoDay = (v) => {
+    const d = toDate(v)
+    return d ? d.toISOString().slice(0, 10) : ''
+  }
+  const [exportingTable, setExportingTable] = useState('')
+  const runExport = async (key, config) => {
+    setExportingTable(key)
+    try {
+      await exportTableExcel({ ...config, scope: `${range.label || 'All time'}` })
+    } catch (err) {
+      console.error(err)
+    } finally {
+      setExportingTable('')
+    }
+  }
+
   const exportLeads = () =>
-    downloadCsv(`leads-${range.id || 'all'}d.csv`, [
-      { label: 'Name', value: 'name' },
-      { label: 'Phone', value: 'phone' },
-      { label: 'Email', value: 'email' },
-      { label: 'Project', value: 'property' },
-      { label: 'Source', value: 'source' },
-      { label: 'Stage', value: (l) => STAGES.find((s) => s.id === l.stage)?.label || l.stage },
-      { label: 'Agent', value: (l) => l.assignedAgent?.name || '' },
-      { label: 'Created', value: (l) => fmtDate(l.createdAt) },
-    ], data.L)
+    runExport('leads', {
+      title: 'Leads',
+      filename: `Leads-${range.id || 'all'}d`,
+      columns: [
+        { label: 'Name', value: 'name', width: 24 },
+        { label: 'Phone', value: 'phone', width: 16 },
+        { label: 'Email', value: 'email', width: 26 },
+        { label: 'Project', value: 'property', width: 26 },
+        { label: 'Source', value: 'source', width: 16 },
+        { label: 'Stage', value: (l) => STAGES.find((s) => s.id === l.stage)?.label || l.stage, width: 16 },
+        { label: 'Agent', value: (l) => l.assignedAgent?.name || '', width: 20 },
+        { label: 'Created', value: (l) => isoDay(l.createdAt), type: 'date' },
+      ],
+      rows: data.L,
+    })
 
   const exportPayments = () =>
-    downloadCsv(`payments-${range.id || 'all'}d.csv`, [
-      { label: 'Date', value: (p) => fmtDate(paymentDate(p)) },
-      { label: 'Customer', value: 'leadName' },
-      { label: 'Project', value: 'property' },
-      { label: 'Plot', value: 'plotNo' },
-      { label: 'For', value: 'paymentFor' },
-      { label: 'Mode', value: 'mode' },
-      { label: 'Reference', value: 'referenceNo' },
-      { label: 'Amount (INR)', value: 'amount' },
-    ], [...data.P].sort((a, b) => (paymentDate(b) || 0) - (paymentDate(a) || 0)))
+    runExport('payments', {
+      title: 'Payments',
+      filename: `Payments-${range.id || 'all'}d`,
+      columns: [
+        { label: 'Date', value: (p) => isoDay(paymentDate(p)), type: 'date' },
+        { label: 'Customer', value: 'leadName', width: 24 },
+        { label: 'Project', value: 'property', width: 26 },
+        { label: 'Plot', value: (p) => p.plotNo || '', width: 10 },
+        { label: 'Payment for', value: 'paymentFor', width: 20 },
+        { label: 'Mode', value: 'mode', width: 20 },
+        { label: 'Reference', value: 'referenceNo', width: 20 },
+        { label: 'Amount (₹)', value: (p) => Number(p.amount) || 0, type: 'money', total: true },
+      ],
+      rows: [...data.P].sort((a, b) => (paymentDate(b) || 0) - (paymentDate(a) || 0)),
+    })
 
   const exportVisits = () =>
-    downloadCsv(`site-visits-${range.id || 'all'}d.csv`, [
-      { label: 'Date', value: (v) => fmtDate(v.visitDate) },
-      { label: 'Time', value: 'visitTime' },
-      { label: 'Customer', value: 'leadName' },
-      { label: 'Phone', value: 'leadPhone' },
-      { label: 'Project', value: 'property' },
-      { label: 'Status', value: 'status' },
-      { label: 'Agent', value: (v) => v.assignedAgent?.name || '' },
-    ], [...data.V].sort((a, b) => (toDate(b.visitDate) || 0) - (toDate(a.visitDate) || 0)))
+    runExport('visits', {
+      title: 'Site visits',
+      filename: `Site-visits-${range.id || 'all'}d`,
+      columns: [
+        { label: 'Date', value: (v) => isoDay(v.visitDate), type: 'date' },
+        { label: 'Time', value: 'visitTime', width: 10 },
+        { label: 'Customer', value: 'leadName', width: 24 },
+        { label: 'Phone', value: 'leadPhone', width: 16 },
+        { label: 'Project', value: 'property', width: 26 },
+        { label: 'Status', value: 'status', width: 14 },
+        { label: 'Agent', value: (v) => v.assignedAgent?.name || '', width: 20 },
+      ],
+      rows: [...data.V].sort((a, b) => (toDate(b.visitDate) || 0) - (toDate(a.visitDate) || 0)),
+    })
 
   return (
     <div className="space-y-5 pb-10">
@@ -134,14 +165,14 @@ export default function ReportsView({ leads = [], visits = [], loading = false }
         </div>
         <div className="flex flex-wrap gap-2">
           <button type="button" className={btnGhost} onClick={exportLeads} disabled={!data.L.length}>
-            <Download className="w-3.5 h-3.5" /> Leads CSV
+            <Download className="w-3.5 h-3.5" /> {exportingTable === 'leads' ? 'Preparing…' : 'Leads Excel'}
           </button>
           <button type="button" className={btnGhost} onClick={exportVisits} disabled={!data.V.length}>
-            <Download className="w-3.5 h-3.5" /> Visits CSV
+            <Download className="w-3.5 h-3.5" /> {exportingTable === 'visits' ? 'Preparing…' : 'Visits Excel'}
           </button>
           {showMoney && (
             <button type="button" className={btnGhost} onClick={exportPayments} disabled={!data.P.length}>
-              <Download className="w-3.5 h-3.5" /> Payments CSV
+              <Download className="w-3.5 h-3.5" /> {exportingTable === 'payments' ? 'Preparing…' : 'Payments Excel'}
             </button>
           )}
         </div>

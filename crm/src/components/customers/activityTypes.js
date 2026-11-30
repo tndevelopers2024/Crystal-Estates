@@ -7,12 +7,12 @@ import {
   IndianRupee,
   Building2,
   StickyNote,
-  MessageCircle,
   Mail,
   FileText,
   UserCog,
   Circle,
 } from 'lucide-react'
+import WhatsAppIcon from '../common/WhatsAppIcon'
 
 /** Timeline entry types — must match ACTIVITY_TYPES on the server. */
 export const ACTIVITY_TYPES = [
@@ -24,7 +24,7 @@ export const ACTIVITY_TYPES = [
   { id: 'payment', label: 'Payment', icon: IndianRupee, tone: 'bg-emerald-50 text-emerald-700 ring-emerald-200' },
   { id: 'property', label: 'Property interest', icon: Building2, tone: 'bg-lime-50 text-lime-800 ring-lime-200' },
   { id: 'note', label: 'Note', icon: StickyNote, tone: 'bg-yellow-50 text-yellow-800 ring-yellow-200' },
-  { id: 'whatsapp', label: 'WhatsApp', icon: MessageCircle, tone: 'bg-green-50 text-green-700 ring-green-200' },
+  { id: 'whatsapp', label: 'WhatsApp', icon: WhatsAppIcon, tone: 'bg-green-50 text-green-700 ring-green-200' },
   { id: 'email', label: 'Email', icon: Mail, tone: 'bg-blue-50 text-blue-700 ring-blue-200' },
   { id: 'document', label: 'Document', icon: FileText, tone: 'bg-orange-50 text-orange-700 ring-orange-200' },
   { id: 'profile', label: 'Profile', icon: UserCog, tone: 'bg-indigo-50 text-indigo-700 ring-indigo-200' },

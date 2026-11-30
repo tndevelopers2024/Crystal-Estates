@@ -11,6 +11,8 @@ import {
   upsertCustomerFromLead,
 } from '../lib/customers.js'
 import { PARTIES, logBroker, readCommission } from '../lib/brokers.js'
+import { PAYMENT_STATUSES, countsAsReceived, resolvePlotLink, plotFieldsOf, mirrorPaymentToPlot, logPlotPaymentChange } from '../lib/paymentLinks.js'
+import { buildCustomerWorkbook } from '../lib/customerExport.js'
 
 const router = Router()
 router.use(requireUser)
@@ -20,7 +22,7 @@ const actorOf = (req) => ({ name: req.user?.name || req.user?.email || 'CRM user
 const escapeRegex = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 const rupees = (n) => `₹${Math.round(Number(n) || 0).toLocaleString('en-IN')}`
 const commText = (c) => (c ? (c.type === 'percent' ? `${c.value}%` : `${rupees(c.value)} fixed`) : 'No commission set')
-const isReceivedPayment = (p) => !['Bounced', 'Refunded', 'Cancelled'].includes(p?.status)
+const isReceivedPayment = countsAsReceived
 
 function parseDealValue(v) {
   if (v === '' || v === undefined || v === null) return { value: null }
@@ -38,7 +40,7 @@ function readCustomerPayment(body) {
   const referenceNo = clean(body?.referenceNo, 80)
   const note = clean(body?.note, 500)
   const paymentFor = clean(body?.paymentFor || 'Payment', 120) || 'Payment'
-  const status = ['Received', 'Pending', 'Cleared', 'Bounced', 'Refunded', 'Cancelled'].includes(body?.status) ? body.status : 'Received'
+  const status = [...PAYMENT_STATUSES, 'Pending', 'Cleared', 'Bounced', 'Refunded', 'Cancelled'].includes(body?.status) ? body.status : 'Received'
   return {
     payment: {
       amount: Math.round(amount * 100) / 100,
@@ -52,6 +54,53 @@ function readCustomerPayment(body) {
       status,
     },
   }
+}
+
+/**
+ * A customer payment always names its project and plot. Validates the whole
+ * input and returns the record fields (payment + plot link + shared documents).
+ */
+async function preparePayment(db, body) {
+  const pr = readCustomerPayment(body)
+  if (pr.error) return pr
+  const pl = await resolvePlotLink(db, body || {})
+  if (pl.error) return { error: pl.error }
+  const documentIds = Array.isArray(body?.documentIds) ? body.documentIds.map((d) => clean(d, 60)).filter(Boolean).slice(0, 10) : []
+  return { payment: { ...pr.payment, ...plotFieldsOf(pl.link), ...(documentIds.length ? { documentIds } : {}) } }
+}
+
+/** Save a prepared payment for a customer: payments list, the plot's history and the customer timeline. */
+async function storePayment(db, customer, prepared, actor, now = new Date()) {
+  const paymentId = `pay-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
+  const payment = {
+    id: paymentId,
+    customerId: customer.id,
+    leadId: null,
+    leadName: customer.name,
+    customerName: customer.name,
+    ...prepared,
+    createdAt: now,
+    createdBy: actor,
+  }
+  await db.collection('payments').insertOne({ ...payment })
+  await mirrorPaymentToPlot(db, payment, { actor, customerName: customer.name })
+  await logCustomerActivity(
+    db,
+    customer.id,
+    {
+      type: 'payment',
+      title: `${payment.paymentFor} of ${payment.amountFormatted} recorded via ${payment.mode}`,
+      details: [`Plot ${payment.plotNo}, ${payment.property}`, payment.referenceNo && `Ref: ${payment.referenceNo}`, payment.status !== 'Received' && payment.status, payment.note].filter(Boolean).join(' · '),
+      occurredAt: new Date(`${payment.paidOn}T12:00:00Z`),
+      paymentId,
+      propertyId: payment.propertyId,
+      property: payment.property,
+      amount: payment.amount,
+      source: 'auto',
+    },
+    actor,
+  )
+  return payment
 }
 
 async function customerPaymentsFilter(customer) {
@@ -183,6 +232,26 @@ router.post('/import-from-leads', async (req, res) => {
 })
 
 /**
+ * GET /api/customers/export?q=&status=  → formatted Excel workbook of customers
+ */
+router.get('/export', async (req, res) => {
+  try {
+    const db = await getDb()
+    const ids = String(req.query.ids || '').split(',').map((x) => clean(x, 80)).filter(Boolean).slice(0, 300)
+    const built = await buildCustomerWorkbook(db, { ids, q: clean(req.query.q, 100), status: ['active', 'archived', 'all'].includes(req.query.status) ? req.query.status : 'all', by: actorOf(req).name })
+    res.set('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    res.set('Content-Disposition', `attachment; filename="${built.filename}"; filename*=UTF-8''${encodeURIComponent(built.filename)}`)
+    res.set('Access-Control-Expose-Headers', 'Content-Disposition')
+    res.set('Cache-Control', 'private, no-store')
+    await built.workbook.xlsx.write(res)
+    res.end()
+  } catch (err) {
+    console.error('Error exporting customers:', err.message)
+    if (!res.headersSent) return res.status(500).json({ success: false, error: 'Could not export customers.' })
+  }
+})
+
+/**
  * GET /api/customers/:id  → profile, linked leads, properties, payments and full timeline
  */
 router.get('/:id', async (req, res) => {
@@ -257,17 +326,17 @@ router.post('/', async (req, res) => {
     const commRes = brokerId ? readCommission(body.commission) : { value: null }
     if (commRes.error) errors.push(commRes.error)
 
+    const db = await getDb()
     const rawPayments = Array.isArray(body.payments) ? body.payments : []
     const parsedPayments = []
     for (const rp of rawPayments) {
-      const pr = readCustomerPayment(rp)
+      const pr = await preparePayment(db, rp)
       if (pr.error) errors.push(pr.error)
       else parsedPayments.push(pr.payment)
     }
 
     if (errors.length) return res.status(400).json({ success: false, error: errors.join(' ') })
 
-    const db = await getDb()
     await ensureCustomerIndexes(db)
     const dup = await findDuplicate(db, profile)
     if (dup) {
@@ -334,34 +403,8 @@ router.post('/', async (req, res) => {
       })
     }
 
-    for (const p of parsedPayments) {
-      const paymentId = `pay-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
-      const paymentRecord = {
-        id: paymentId,
-        customerId: doc.id,
-        leadId: null,
-        leadName: doc.name,
-        customerName: doc.name,
-        ...p,
-        createdAt: now,
-        createdBy: actor,
-      }
-      await db.collection('payments').insertOne(paymentRecord)
-      await logCustomerActivity(
-        db,
-        doc.id,
-        {
-          type: 'payment',
-          title: `${p.paymentFor} of ${p.amountFormatted} recorded via ${p.mode}`,
-          details: [p.referenceNo && `Ref: ${p.referenceNo}`, p.note].filter(Boolean).join(' · '),
-          occurredAt: new Date(`${p.paidOn}T12:00:00Z`),
-          paymentId,
-          amount: p.amount,
-          source: 'auto',
-        },
-        actor,
-      )
-    }
+    for (const p of parsedPayments) await storePayment(db, doc, p, actor, now)
+    if (parsedPayments.length) await syncCustomerPaymentTotals(db, doc)
 
     const customer = await db.collection('customers').findOne({ id: doc.id }, { projection: { _id: 0 } })
     return res.status(201).json({ success: true, customer })
@@ -609,37 +652,10 @@ router.post('/:id/payments', async (req, res) => {
     const db = await getDb()
     const customer = await db.collection('customers').findOne({ id: req.params.id }, { projection: { _id: 0 } })
     if (!customer) return res.status(404).json({ success: false, error: 'Customer not found' })
-    const pr = readCustomerPayment(req.body || {})
+    const pr = await preparePayment(db, req.body || {})
     if (pr.error) return res.status(400).json({ success: false, error: pr.error })
 
-    const now = new Date()
-    const actor = actorOf(req)
-    const paymentId = `pay-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
-    const payment = {
-      id: paymentId,
-      customerId: customer.id,
-      leadId: null,
-      leadName: customer.name,
-      customerName: customer.name,
-      ...pr.payment,
-      createdAt: now,
-      createdBy: actor,
-    }
-    await db.collection('payments').insertOne({ ...payment })
-    await logCustomerActivity(
-      db,
-      customer.id,
-      {
-        type: 'payment',
-        title: `${payment.paymentFor} of ${payment.amountFormatted} recorded via ${payment.mode}`,
-        details: [payment.referenceNo && `Ref: ${payment.referenceNo}`, payment.note].filter(Boolean).join(' · '),
-        occurredAt: new Date(`${payment.paidOn}T12:00:00Z`),
-        paymentId,
-        amount: payment.amount,
-        source: 'auto',
-      },
-      actor,
-    )
+    const payment = await storePayment(db, customer, pr.payment, actorOf(req))
     await syncCustomerPaymentTotals(db, customer)
     return res.status(201).json({ success: true, payment })
   } catch (err) {
@@ -660,24 +676,37 @@ router.patch('/:id/payments/:paymentId', async (req, res) => {
     const existing = await db.collection('payments').findOne({ ...filter, id: req.params.paymentId }, { projection: { _id: 0 } })
     if (!existing) return res.status(404).json({ success: false, error: 'Payment not found' })
 
-    const pr = readCustomerPayment({ ...existing, ...(req.body || {}) })
+    const body = req.body || {}
+    const pr = await preparePayment(db, { ...existing, ...body })
     if (pr.error) return res.status(400).json({ success: false, error: pr.error })
 
     const actor = actorOf(req)
-    await db.collection('payments').updateOne(
-      { id: existing.id },
-      { $set: { ...pr.payment, editedAt: new Date(), editedBy: actor } },
-    )
+    const next = { ...pr.payment }
+    if (existing.documentIds?.length && !next.documentIds) next.documentIds = existing.documentIds
+    const changed = ['amount', 'paidOn', 'mode', 'referenceNo', 'paymentFor', 'status', 'note', 'plotNo', 'propertyId'].filter((k) => String(existing[k] ?? '') !== String(next[k] ?? ''))
+    await db.collection('payments').updateOne({ id: existing.id }, { $set: { ...next, editedAt: new Date(), editedBy: actor } })
+    // The plot's own history copy follows the payment (or is created when the payment is linked for the first time)
+    const mirrored = await db.collection('plot_activity').countDocuments({ paymentId: existing.id })
+    const who = existing.customerName || existing.leadName || customer.name
+    if (mirrored) {
+      await db.collection('plot_activity').updateMany(
+        { paymentId: existing.id },
+        { $set: { propertyId: next.propertyId, propertyName: next.property, plotUid: next.plotUid, plotNo: next.plotNo, phase: next.phase, amount: next.amount, mode: next.mode, referenceNo: next.referenceNo, paidOn: next.paidOn, status: next.status, note: next.paymentFor, title: `${next.paymentFor} of ${next.amountFormatted} from ${who}` } },
+      )
+      await logPlotPaymentChange(db, { ...existing, ...next }, `Payment updated: ${next.paymentFor} ${next.amountFormatted}${changed.length ? ` (${changed.join(', ')})` : ''}`, { actor })
+    } else {
+      await mirrorPaymentToPlot(db, { ...existing, ...next }, { actor, customerName: who })
+    }
     await syncCustomerPaymentTotals(db, customer)
     await logCustomerActivity(
       db,
       customer.id,
       {
         type: 'payment',
-        title: `Payment updated: ${pr.payment.paymentFor} (${pr.payment.amountFormatted})`,
-        details: [pr.payment.mode, pr.payment.referenceNo && `Ref: ${pr.payment.referenceNo}`, pr.payment.note].filter(Boolean).join(' · '),
+        title: `Payment updated: ${next.paymentFor} (${next.amountFormatted})`,
+        details: [`Plot ${next.plotNo}, ${next.property}`, next.mode, next.referenceNo && `Ref: ${next.referenceNo}`, next.status !== 'Received' && next.status, next.note].filter(Boolean).join(' · '),
         occurredAt: new Date(),
-        amount: pr.payment.amount,
+        amount: next.amount,
         source: 'auto',
       },
       actor,
@@ -703,6 +732,8 @@ router.delete('/:id/payments/:paymentId', async (req, res) => {
     if (!existing) return res.status(404).json({ success: false, error: 'Payment not found' })
 
     await db.collection('payments').deleteOne({ id: existing.id })
+    await db.collection('plot_activity').deleteMany({ paymentId: existing.id })
+    await logPlotPaymentChange(db, existing, `Payment removed: ${existing.paymentFor || 'Payment'} ${existing.amountFormatted || rupees(existing.amount)}`, { actor: actorOf(req) })
     await syncCustomerPaymentTotals(db, customer)
     await logCustomerActivity(
       db,

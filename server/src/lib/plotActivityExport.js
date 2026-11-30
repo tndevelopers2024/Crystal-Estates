@@ -1,9 +1,13 @@
 import ExcelJS from 'exceljs'
 import { PARTIES, BOOKINGS, BROKER_PAYMENTS, parseRupees } from './brokers.js'
 import { round2, today, commissionAmount } from './land.js'
+import { countsAsReceived } from './paymentLinks.js'
+import { leadLogRows, customerTimelineRows, visitRows as visitEventRows, paymentRecordRows, sortHistory } from './history.js'
 
 const clean = (v) => String(v ?? '').trim()
-const isReceived = (p) => !['Bounced', 'Refunded', 'Cancelled', 'Failed'].includes(p?.status)
+// Only money that has actually arrived counts (pending clearance, failed and bounced do not)
+const isReceived = countsAsReceived
+const ACTIVITY_LABEL = { created: 'Plot added', deleted: 'Plot removed', status: 'Status change', booking: 'Booking', payment: 'Payment', update: 'Update', note: 'Note', document: 'Document' }
 const escapeRegex = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
 const STATUS_STYLE = {
@@ -22,6 +26,9 @@ const STATUS_STYLE = {
   'pending clearance': { fill: 'FFFEF3C7', font: 'FF92400E' },
   cancelled: { fill: 'FFFEE2E2', font: 'FF991B1B' },
   failed: { fill: 'FFFEE2E2', font: 'FF991B1B' },
+  sent: { fill: 'FFE8F5EE', font: 'FF0F3D2E' },
+  stored: { fill: 'FFE0F2FE', font: 'FF075985' },
+  created: { fill: 'FFE0F2FE', font: 'FF075985' },
 }
 
 function fmtDate(d) {
@@ -39,9 +46,16 @@ function fmtDateOnly(d) {
   return dt.toISOString().slice(0, 10)
 }
 
-function buildStyledSheet(workbook, { title, subtitle, columns, rows, currencyCols = [], statusCols = [] }) {
+const asDate = (v) => {
+  if (!v) return null
+  const d = v instanceof Date ? v : new Date(/^\d{4}-\d{2}-\d{2}$/.test(String(v)) ? `${v}T00:00:00Z` : v)
+  return Number.isNaN(d.getTime()) ? null : d
+}
+
+function buildStyledSheet(workbook, { title, subtitle, columns, rows, currencyCols = [], statusCols = [], dateCols = [], dateTimeCols = [], intCols = [] }) {
   const ws = workbook.addWorksheet(title, {
-    views: [{ state: 'frozen', ySplit: 4 }],
+    views: [{ state: 'frozen', ySplit: 4, showGridLines: false }],
+    properties: { tabColor: { argb: 'FF0F3D2E' } },
     pageSetup: { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 },
   })
 
@@ -98,6 +112,11 @@ function buildStyledSheet(workbook, { title, subtitle, columns, rows, currencyCo
       if (zebra) {
         cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } }
       }
+      if ((dateCols.includes(c.key) || dateTimeCols.includes(c.key)) && val instanceof Date) {
+        cell.numFmt = dateTimeCols.includes(c.key) ? 'dd-mmm-yyyy hh:mm' : 'dd-mmm-yyyy'
+        cell.alignment = { vertical: 'top', horizontal: 'center' }
+      }
+      if (intCols.includes(c.key) && typeof val === 'number') cell.alignment = { vertical: 'top', horizontal: 'right' }
       if (currencyCols.includes(c.key) && typeof val === 'number') {
         cell.numFmt = '₹#,##0'
         cell.alignment = { vertical: 'top', horizontal: 'right' }
@@ -176,7 +195,7 @@ export async function buildPlotActivityWorkbook(db, { propertyId, scope = 'proje
 
   const propRe = new RegExp(`^${escapeRegex(propName)}$`, 'i')
 
-  const [activities, bookings, payments, leads, customers, visits, brokers, brokerPays, docs] = await Promise.all([
+  const [activities, bookings, payments, leads, customers, visits, brokers, brokerPays, docs, shares, generated] = await Promise.all([
     db.collection('plot_activity').find({ propertyId: { $in: ids } }, { projection: { _id: 0 } }).sort({ createdAt: -1 }).toArray(),
     db.collection(BOOKINGS).find({ propertyId: { $in: ids } }, { projection: { _id: 0 } }).toArray(),
     db.collection('payments').find({ $or: [{ propertyId: { $in: ids } }, { property: propRe }] }, { projection: { _id: 0 } }).sort({ paidOn: -1, createdAt: -1 }).toArray(),
@@ -185,9 +204,19 @@ export async function buildPlotActivityWorkbook(db, { propertyId, scope = 'proje
     db.collection('site_visits').find({ $or: [{ propertyId: { $in: ids } }, { property: propRe }] }, { projection: { _id: 0 } }).sort({ visitDate: -1, createdAt: -1 }).toArray(),
     db.collection(PARTIES).find({ type: 'broker' }, { projection: { _id: 0 } }).toArray(),
     db.collection(BROKER_PAYMENTS).find({}, { projection: { _id: 0 } }).toArray(),
-    db.collection('plot_documents').find({ propertyId: { $in: ids } }, { projection: { _id: 0, fileId: 0 } }).toArray(),
+    db.collection('plot_documents').find({ propertyId: { $in: ids } }, { projection: { _id: 0, fileId: 0, shareToken: 0 } }).toArray(),
+    db.collection('document_shares').find({ propertyId: { $in: ids } }, { projection: { _id: 0 } }).sort({ createdAt: -1 }).toArray(),
+    db.collection('customer_documents').find({ propertyId: { $in: ids } }, { projection: { _id: 0, token: 0 } }).sort({ createdAt: -1 }).toArray(),
   ])
 
+  // a plot's buyer may be a lead whose own project field names something else
+  const missingLeads = [...new Set(bookings.map((b) => b.booking?.leadId).filter((id) => id && !leads.some((l) => l.id === id)))]
+  if (missingLeads.length) leads.push(...(await db.collection('leads').find({ id: { $in: missingLeads } }, { projection: { _id: 0 } }).toArray()))
+  const leadIdsOfProject = leads.map((l) => l.id)
+  const [customerActs, brokerActs] = await Promise.all([
+    db.collection('customer_activity').find({ $or: [{ propertyId: { $in: ids } }, { leadId: { $in: leadIdsOfProject } }, { customerId: { $in: customers.filter((c) => (c.leadIds || []).some((id) => leadIdsOfProject.includes(id))).map((c) => c.id) } }] }, { projection: { _id: 0 } }).sort({ occurredAt: -1 }).toArray(),
+    db.collection('broker_activity').find({ $or: [{ 'refs.propertyId': { $in: ids } }, { 'refs.leadId': { $in: leadIdsOfProject } }] }, { projection: { _id: 0 } }).sort({ at: -1 }).toArray(),
+  ])
   const customerById = new Map(customers.map((c) => [c.id, c]))
   const customerByPhone = new Map(customers.filter((c) => c.phone).map((c) => [clean(c.phone), c]))
   const leadById = new Map(leads.map((l) => [l.id, l]))
@@ -198,6 +227,7 @@ export async function buildPlotActivityWorkbook(db, { propertyId, scope = 'proje
   const brokerRows = []
   const visitRows = []
   const paymentRows = []
+  const documentRows = []
   const activityRows = []
 
   const seenCustomerKeys = new Set()
@@ -205,6 +235,12 @@ export async function buildPlotActivityWorkbook(db, { propertyId, scope = 'proje
   const seenVisitIds = new Set()
   const seenPaymentIds = new Set()
   const seenActivityIds = new Set()
+  const summaryRows = []
+  const commissionRows = []
+  const projectNameOf = () => propName
+  const brokerNameOf = (id) => brokers.find((b) => b.id === id)?.name || ''
+  const docById = new Map(docs.map((d) => [d.id, d]))
+  const shareById = new Map(shares.map((x) => [x.id, x]))
 
   for (const pl of selectedPlots) {
     const plotNo = clean(pl.plotNo || pl.number || pl.id)
@@ -272,6 +308,29 @@ export async function buildPlotActivityWorkbook(db, { propertyId, scope = 'proje
     const totalAgreed = parseRupees(bk?.totalPrice) ?? parseRupees(pl.price) ?? (linkedLead?.dealValue != null ? Number(linkedLead.dealValue) : null)
     const totalPaid = round2(combinedPayments.filter(isReceived).reduce((s, p) => s + p.amount, 0))
     const balance = totalAgreed != null ? round2(Math.max(totalAgreed - totalPaid, 0)) : null
+
+    {
+      const mine = plotActivities
+      const lastAct = mine.length ? mine.reduce((m, a) => (new Date(a.createdAt) > new Date(m.createdAt) ? a : m)) : null
+      const myShares = shares.filter(matchesPlot)
+      summaryRows.push({
+        project: propName,
+        phase: ph || 'Phase 1',
+        plotNo,
+        status: clean(pl.status || 'Available'),
+        buyer: bk?.buyerName || linkedLead?.name || '',
+        agreed: totalAgreed ?? '',
+        received: totalPaid,
+        balance: balance ?? '',
+        payments: combinedPayments.length,
+        documents: plotDocs.length,
+        sent: myShares.filter((x) => x.status === 'sent').length,
+        failed: myShares.filter((x) => x.status !== 'sent').length,
+        activities: mine.length,
+        last: lastAct ? asDate(lastAct.createdAt) : '',
+        lastTitle: lastAct?.title || '',
+      })
+    }
 
     // 1. Plot Details Sheet Row
     plotDetailsRows.push({
@@ -399,7 +458,7 @@ export async function buildPlotActivityWorkbook(db, { propertyId, scope = 'proje
         phase: ph || 'Phase 1',
         plotNo,
         customerName: pm.customerName,
-        paidOn: pm.date,
+        paidOn: asDate(pm.date) || pm.date,
         amount: pm.amount,
         mode: pm.mode,
         referenceNo: pm.ref,
@@ -407,6 +466,30 @@ export async function buildPlotActivityWorkbook(db, { propertyId, scope = 'proje
         outstandingBalance: balance ?? '',
         note: pm.note,
       })
+    }
+
+    // Documents of the plot: stored files, what was sent to customers, receipts and statements
+    const where = { project: propName, phase: ph || 'Phase 1', plotNo }
+    for (const d of plotDocs) {
+      documentRows.push({ ...where, kind: 'Stored on plot', name: d.label, file: d.name, customer: '', channel: '', status: 'Stored', to: '', date: asDate(d.createdAt), by: d.uploadedBy?.name || '', notes: '' })
+    }
+    for (const sh of shares.filter(matchesPlot)) {
+      documentRows.push({
+        ...where,
+        kind: 'Sent to customer',
+        name: (sh.documents || []).map((d) => d.label).join(', '),
+        file: (sh.documents || []).map((d) => d.name).join(', '),
+        customer: sh.recipient?.name || '',
+        channel: sh.channel === 'email' ? 'Email' : 'WhatsApp',
+        status: sh.status === 'sent' ? 'Sent' : 'Failed',
+        to: sh.to || '',
+        date: asDate(sh.sentAt || sh.createdAt),
+        by: sh.by?.name || '',
+        notes: [sh.payment ? `With ${sh.payment.paymentFor} ₹${Number(sh.payment.amount || 0).toLocaleString('en-IN')}` : '', sh.error, sh.note].filter(Boolean).join(' · '),
+      })
+    }
+    for (const g of generated.filter(matchesPlot)) {
+      documentRows.push({ ...where, kind: g.type || 'Document', name: g.title, file: g.number, customer: g.snapshot?.customer?.name || '', channel: (g.shares || []).map((x) => x.channel).join(', '), status: 'Created', to: '', date: asDate(g.createdAt), by: g.createdBy?.name || '', notes: g.file?.name || '' })
     }
 
     // 6. Activity Logs Rows
@@ -420,13 +503,90 @@ export async function buildPlotActivityWorkbook(db, { propertyId, scope = 'proje
         project: propName,
         phase: ph || 'Phase 1',
         plotNo,
-        dateTime: fmtDate(act.createdAt),
-        type: act.type || 'update',
+        dateTime: asDate(act.createdAt),
+        type: ACTIVITY_LABEL[act.type] || act.type || 'Update',
         title: act.title || '',
+        customer: act.customerName || (act.leadId ? leadById.get(act.leadId)?.name : '') || '',
+        amount: act.amount != null && act.amount !== '' ? Number(act.amount) : '',
+        payMode: act.mode || '',
+        reference: act.referenceNo || '',
+        payStatus: act.type === 'payment' ? act.status || 'Received' : '',
+        documents: (act.documentIds || []).map((id) => docById.get(id)?.label || 'Deleted document').join(', '),
+        sharedVia: act.documentShareId ? (shareById.get(act.documentShareId)?.channel === 'email' ? 'Email' : 'WhatsApp') : '',
+        source: 'Plot history',
+        broker: '',
         previousValue: prevVal,
         updatedValue: nextVal,
         actor: act.actor?.name || 'CRM User',
         notes: act.note || '',
+      })
+    }
+
+    // the same plot's other records: lead log, customer timeline, broker log, visits and payments saved before history existed
+    const keyBooking = `booking:${bkDoc?.propertyId}:${bkDoc?.plotUid || `${bkDoc?.phase || ''}#${bkDoc?.plotNo}`}`
+    const ownerKeys = new Set([...(bkDoc ? [keyBooking] : []), ...plotLeads.map((l) => `lead:${l.id}`)])
+    const plotCustomerIds = new Set(
+      [...plotLeads.map((l) => l.customerId), bk?.leadId && leadById.get(bk.leadId)?.customerId, ...customers.filter((c) => (c.leadIds || []).some((id) => leadIdSet.has(id)) || (bk?.phone && clean(c.phone) === clean(bk.phone))).map((c) => c.id)].filter(Boolean),
+    )
+    const plotRowsExtra = [
+      ...plotLeads.flatMap((l) => leadLogRows(l)),
+      ...customerTimelineRows(customerActs.filter((a) => plotCustomerIds.has(a.customerId) && (!a.propertyId || ids.includes(a.propertyId))), { customerName: (a) => customerById.get(a.customerId)?.name || '', projectName: projectNameOf }),
+      ...brokerActs
+        .filter((a) => ownerKeys.has(a.refs?.ownerKey) || (a.refs?.plotNo && clean(a.refs.plotNo).toLowerCase() === plotNo.toLowerCase() && ids.includes(a.refs.propertyId)))
+        .map((a) => ({
+          key: `broker:${a.id}`,
+          when: new Date(a.at),
+          source: 'Broker log',
+          type: a.type,
+          title: a.title,
+          details: [a.details, ...(a.changes || []).map((c) => `${c.label || c.field}: ${c.from || '—'} → ${c.to || '—'}`)].filter(Boolean).join(' · '),
+          customer: a.refs?.label || '',
+          amount: '',
+          status: '',
+          broker: brokerNameOf(a.brokerId),
+          by: a.by?.name || '',
+        })),
+      ...visitEventRows(plotVisits, { projectName: projectNameOf }),
+      ...paymentRecordRows(plotPaymentsDirect, { loggedIds: new Set(plotActivities.map((a) => a.paymentId).filter(Boolean)), projectName: projectNameOf }),
+    ]
+    for (const r of sortHistory(plotRowsExtra)) {
+      activityRows.push({
+        project: propName,
+        phase: ph || 'Phase 1',
+        plotNo,
+        dateTime: r.when,
+        source: r.source,
+        type: r.type,
+        title: r.title,
+        customer: r.customer || '',
+        amount: r.amount,
+        payMode: '',
+        reference: '',
+        payStatus: r.status,
+        documents: '',
+        sharedVia: '',
+        broker: r.broker,
+        previousValue: '',
+        updatedValue: '',
+        actor: r.by,
+        notes: r.details,
+      })
+    }
+
+    // Broker commission paid on this plot's deal
+    for (const bp of brokerPays.filter((x) => ownerKeys.has(x.ownerKey) || (x.refs?.plotNo && clean(x.refs.plotNo).toLowerCase() === plotNo.toLowerCase() && ids.includes(x.refs.propertyId)) || (x.refs?.leadId && leadIdSet.has(x.refs.leadId)))) {
+      commissionRows.push({
+        project: propName,
+        phase: ph || 'Phase 1',
+        plotNo,
+        broker: brokerNameOf(bp.brokerId) || bp.brokerId,
+        customer: bp.refs?.label || bk?.buyerName || '',
+        date: asDate(bp.date || bp.createdAt),
+        amount: Number(bp.amount) || 0,
+        mode: bp.mode || '',
+        reference: bp.referenceNo || '',
+        note: bp.note || '',
+        by: bp.by?.name || '',
       })
     }
   }
@@ -442,6 +602,32 @@ export async function buildPlotActivityWorkbook(db, { propertyId, scope = 'proje
   const workbook = new ExcelJS.Workbook()
   workbook.creator = 'Crystal Estates CRM'
   workbook.created = new Date()
+
+  buildStyledSheet(workbook, {
+    title: 'Summary',
+    subtitle,
+    columns: [
+      { key: 'project', header: 'Project', minWidth: 16 },
+      { key: 'phase', header: 'Phase', minWidth: 12 },
+      { key: 'plotNo', header: 'Plot No', minWidth: 10 },
+      { key: 'status', header: 'Plot Status', minWidth: 12 },
+      { key: 'buyer', header: 'Buyer / Customer', minWidth: 20 },
+      { key: 'agreed', header: 'Agreed Price', minWidth: 15, align: 'right' },
+      { key: 'received', header: 'Received', minWidth: 15, align: 'right' },
+      { key: 'balance', header: 'Balance', minWidth: 15, align: 'right' },
+      { key: 'payments', header: 'Payments', minWidth: 10, align: 'right' },
+      { key: 'documents', header: 'Documents', minWidth: 11, align: 'right' },
+      { key: 'sent', header: 'Times Sent', minWidth: 11, align: 'right' },
+      { key: 'failed', header: 'Failed Sends', minWidth: 12, align: 'right' },
+      { key: 'activities', header: 'Activity Entries', minWidth: 14, align: 'right' },
+      { key: 'last', header: 'Last Activity', minWidth: 20 },
+      { key: 'lastTitle', header: 'Last Activity Detail', minWidth: 34 },
+    ],
+    rows: summaryRows,
+    currencyCols: ['agreed', 'received', 'balance'],
+    intCols: ['payments', 'documents', 'sent', 'failed', 'activities'],
+    dateTimeCols: ['last'],
+  })
 
   buildStyledSheet(workbook, {
     title: 'Plot Details',
@@ -514,6 +700,27 @@ export async function buildPlotActivityWorkbook(db, { propertyId, scope = 'proje
   })
 
   buildStyledSheet(workbook, {
+    title: 'Commission Payments',
+    subtitle,
+    columns: [
+      { key: 'project', header: 'Project', minWidth: 16 },
+      { key: 'phase', header: 'Phase', minWidth: 12 },
+      { key: 'plotNo', header: 'Plot No', minWidth: 10 },
+      { key: 'broker', header: 'Broker', minWidth: 20 },
+      { key: 'customer', header: 'Customer', minWidth: 20 },
+      { key: 'date', header: 'Date', minWidth: 14 },
+      { key: 'amount', header: 'Amount', minWidth: 15, align: 'right' },
+      { key: 'mode', header: 'Method', minWidth: 14 },
+      { key: 'reference', header: 'Transaction / Ref ID', minWidth: 18 },
+      { key: 'note', header: 'Notes', minWidth: 24 },
+      { key: 'by', header: 'Recorded By', minWidth: 16 },
+    ],
+    rows: commissionRows,
+    currencyCols: ['amount'],
+    dateCols: ['date'],
+  })
+
+  buildStyledSheet(workbook, {
     title: 'Site Visits',
     subtitle,
     columns: [
@@ -550,6 +757,30 @@ export async function buildPlotActivityWorkbook(db, { propertyId, scope = 'proje
     ],
     rows: paymentRows,
     currencyCols: ['amount', 'outstandingBalance'],
+    dateCols: ['paidOn'],
+    statusCols: ['status'],
+  })
+
+  buildStyledSheet(workbook, {
+    title: 'Documents',
+    subtitle,
+    columns: [
+      { key: 'project', header: 'Project', minWidth: 16 },
+      { key: 'phase', header: 'Phase', minWidth: 12 },
+      { key: 'plotNo', header: 'Plot No', minWidth: 12 },
+      { key: 'kind', header: 'Type', minWidth: 20 },
+      { key: 'name', header: 'Document', minWidth: 26 },
+      { key: 'file', header: 'File / Number', minWidth: 22 },
+      { key: 'customer', header: 'Customer', minWidth: 20 },
+      { key: 'channel', header: 'Sent via', minWidth: 12 },
+      { key: 'to', header: 'Sent to', minWidth: 22 },
+      { key: 'status', header: 'Status', minWidth: 12 },
+      { key: 'date', header: 'Date & Time', minWidth: 20 },
+      { key: 'by', header: 'By', minWidth: 16 },
+      { key: 'notes', header: 'Notes', minWidth: 28 },
+    ],
+    rows: documentRows,
+    dateTimeCols: ['date'],
     statusCols: ['status'],
   })
 
@@ -562,13 +793,25 @@ export async function buildPlotActivityWorkbook(db, { propertyId, scope = 'proje
       { key: 'plotNo', header: 'Plot No', minWidth: 12 },
       { key: 'dateTime', header: 'Date & Time', minWidth: 20 },
       { key: 'type', header: 'Activity Type', minWidth: 14 },
-      { key: 'title', header: 'Activity', minWidth: 28 },
+      { key: 'source', header: 'Source', minWidth: 16 },
+      { key: 'title', header: 'Activity', minWidth: 34 },
+      { key: 'customer', header: 'Related Customer', minWidth: 20 },
+      { key: 'broker', header: 'Broker', minWidth: 18 },
+      { key: 'amount', header: 'Amount', minWidth: 14, align: 'right' },
+      { key: 'payMode', header: 'Payment Method', minWidth: 16 },
+      { key: 'reference', header: 'Transaction / Ref ID', minWidth: 18 },
+      { key: 'payStatus', header: 'Payment Status', minWidth: 15 },
+      { key: 'documents', header: 'Documents', minWidth: 24 },
+      { key: 'sharedVia', header: 'Shared Via', minWidth: 12 },
       { key: 'previousValue', header: 'Previous Value', minWidth: 24 },
       { key: 'updatedValue', header: 'Updated Value', minWidth: 24 },
       { key: 'actor', header: 'Updated By', minWidth: 18 },
       { key: 'notes', header: 'Notes', minWidth: 26 },
     ],
     rows: activityRows,
+    currencyCols: ['amount'],
+    dateTimeCols: ['dateTime'],
+    statusCols: ['payStatus'],
   })
 
   const safeSlug = propName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')

@@ -11,22 +11,22 @@ import {
   Trash2,
   Copy,
   Mail,
-  MessageCircle,
   CheckCircle2,
   Eye,
   X,
   FileUp,
 } from 'lucide-react'
+import WhatsAppIcon from '../common/WhatsAppIcon'
 import {
   fetchDocuments,
   fetchAllPayments,
   renderDocumentPreview,
   createDocument,
   deleteDocument,
-  uploadDocument,
   getDocumentShareUrl,
-  getApiUrl,
+  logDocumentShared,
 } from '../../lib/api'
+import { uploadPlotDocument, plotDocumentBlobUrl, plotDocumentProblem, formatBytes, PLOT_DOC_ACCEPT } from '../../lib/plotDocumentsApi'
 import { useOptions } from '../../hooks/useOptions'
 import { useAuth } from '../../context/AuthContext'
 import { useDialog } from '../../context/DialogContext'
@@ -106,10 +106,11 @@ function FileDrop({ file, onFile, uploading }) {
         <>
           <FileUp className="w-6 h-6 text-slate-500 mx-auto" />
           <p className="text-sm font-bold text-slate-800 mt-2">Drop a PDF or image here</p>
+          <p className="text-[11px] text-slate-500">It is saved with the selected plot's documents.</p>
           <button type="button" onClick={() => inputRef.current?.click()} className="mt-2 text-xs font-bold text-[#0F3D2E] hover:underline">
             or click to upload
           </button>
-          <input ref={inputRef} type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.doc,.docx" className="hidden" onChange={(e) => pick(e.target.files?.[0])} />
+          <input ref={inputRef} type="file" accept={PLOT_DOC_ACCEPT} className="hidden" onChange={(e) => pick(e.target.files?.[0])} />
         </>
       )}
     </div>
@@ -119,7 +120,7 @@ function FileDrop({ file, onFile, uploading }) {
 /* ── Share flow (form + live preview → share step) ─────────────── */
 function ShareDocumentFlow({ leads, properties, payments, initial, actor, onCreated, onClose }) {
   const types = useOptions('documentType', DEFAULT_TYPES)
-  const [target, setTarget] = useState({
+  const [target, setTargetRaw] = useState({
     leadId: initial.leadId || '',
     propertyId: initial.propertyId || '',
     plotUid: initial.plotUid || '',
@@ -138,6 +139,15 @@ function ShareDocumentFlow({ leads, properties, payments, initial, actor, onCrea
   const [created, setCreated] = useState(null)
   const [copied, setCopied] = useState(false)
   const [showPreviewMobile, setShowPreviewMobile] = useState(false)
+
+  const setTarget = (next) => {
+    // A file is saved with one plot, so a different plot needs its own upload
+    if (file && (next.propertyId !== target.propertyId || next.plotNo !== target.plotNo)) {
+      if (file.previewUrl) URL.revokeObjectURL(file.previewUrl)
+      setFile(null)
+    }
+    setTargetRaw(next)
+  }
 
   const isGenerated = GENERATED.test(type)
   const isReceipt = /receipt/i.test(type)
@@ -160,9 +170,10 @@ function ShareDocumentFlow({ leads, properties, payments, initial, actor, onCrea
       title: title.trim() || type,
       message,
       paymentId: isReceipt ? paymentId : '',
-      file: file ? { url: file.url, name: file.name, size: file.sizeFormatted } : null,
+      // the uploaded file lives with the plot; the server attaches it from there
+      plotDocumentId: file?.plotDocumentId || '',
     }),
-    [target, type, title, message, isReceipt, paymentId, file],
+    [target, type, title, message, isReceipt, paymentId, file?.plotDocumentId],
   )
 
   // Live preview, debounced
@@ -185,13 +196,19 @@ function ShareDocumentFlow({ leads, properties, payments, initial, actor, onCrea
   }, [draft, target.leadId])
 
   const handleFile = async (f) => {
-    if (!f) return setFile(null)
-    if (f.size > 20 * 1024 * 1024) return setError('Files must be under 20 MB.')
+    if (!f) {
+      if (file?.previewUrl) URL.revokeObjectURL(file.previewUrl)
+      return setFile(null)
+    }
+    if (!target.propertyId || !target.plotNo) return setError('Select the project and the plot first. The file is saved with that plot.')
+    const problem = plotDocumentProblem(f)
+    if (problem) return setError(problem)
     setError(null)
     setUploading(true)
     try {
-      const res = await uploadDocument(f)
-      setFile({ url: res.url, name: res.name || f.name, sizeFormatted: res.sizeFormatted, mime: f.type })
+      const res = await uploadPlotDocument({ ...target, label: title.trim() || f.name.replace(/\.[^.]+$/, ''), file: f })
+      const saved = res.document
+      setFile({ plotDocumentId: saved.id, name: saved.name, sizeFormatted: formatBytes(saved.size), mime: saved.mime, previewUrl: await plotDocumentBlobUrl(saved.id) })
     } catch (err) {
       setError(err.message || 'Upload failed')
     } finally {
@@ -203,6 +220,7 @@ function ShareDocumentFlow({ leads, properties, payments, initial, actor, onCrea
     e.preventDefault()
     setError(null)
     if (!target.leadId) return setError('Select a customer.')
+    if (!target.propertyId || !target.plotNo) return setError('Select the project and the plot this document is for.')
     if (isReceipt && !paymentId) return setError('This customer has no payment to issue a receipt for. Record a payment first.')
     if (!isGenerated && !file) return setError('Upload the document file to share.')
     setSaving(true)
@@ -217,7 +235,7 @@ function ShareDocumentFlow({ leads, properties, payments, initial, actor, onCrea
     }
   }
 
-  const fileUrl = file ? getApiUrl(file.url) : null
+  const fileUrl = file?.previewUrl || null
 
   /* Share step */
   if (created) {
@@ -238,12 +256,14 @@ function ShareDocumentFlow({ leads, properties, payments, initial, actor, onCrea
               href={phone ? `https://wa.me/${phone}?text=${encodeURIComponent(text)}` : `https://wa.me/?text=${encodeURIComponent(text)}`}
               target="_blank"
               rel="noreferrer"
+              onClick={() => logDocumentShared(created.id, 'WhatsApp')}
               className="flex items-center gap-3 px-4 py-3 rounded-xl bg-[#25D366] text-white font-bold text-sm hover:brightness-95"
             >
-              <MessageCircle className="w-5 h-5" /> Send on WhatsApp {lead?.phone ? `to ${lead.phone}` : ''}
+              <WhatsAppIcon className="w-5 h-5" /> Send on WhatsApp {lead?.phone ? `to ${lead.phone}` : ''}
             </a>
             <a
               href={`mailto:${encodeURIComponent(lead?.email || '')}?subject=${encodeURIComponent(`${created.title} — Crystal Estates`)}&body=${encodeURIComponent(text)}`}
+              onClick={() => logDocumentShared(created.id, 'Email')}
               className="flex items-center gap-3 px-4 py-3 rounded-xl border border-slate-200 font-bold text-sm text-slate-800 hover:border-slate-400"
             >
               <Mail className="w-5 h-5" /> Email {lead?.email ? `to ${lead.email}` : ''}
@@ -254,6 +274,7 @@ function ShareDocumentFlow({ leads, properties, payments, initial, actor, onCrea
                 const url = getDocumentShareUrl(created)
                 try {
                   await navigator.clipboard.writeText(url)
+                  logDocumentShared(created.id, 'Link')
                   setCopied(true)
                   setTimeout(() => setCopied(false), 2000)
                 } catch {
@@ -267,7 +288,7 @@ function ShareDocumentFlow({ leads, properties, payments, initial, actor, onCrea
             {canNativeShare && (
               <button
                 type="button"
-                onClick={() => navigator.share({ title: created.title, text: message, url: getDocumentShareUrl(created) }).catch(() => {})}
+                onClick={() => navigator.share({ title: created.title, text: message, url: getDocumentShareUrl(created) }).then(() => logDocumentShared(created.id, 'Link')).catch(() => {})}
                 className="flex items-center gap-3 px-4 py-3 rounded-xl border border-slate-200 font-bold text-sm text-slate-800 hover:border-slate-400"
               >
                 <Share2 className="w-5 h-5" /> More sharing options
@@ -277,6 +298,7 @@ function ShareDocumentFlow({ leads, properties, payments, initial, actor, onCrea
               <ExternalLink className="w-5 h-5" /> Open document
             </a>
           </div>
+          <p className="text-[11px] text-slate-500 mt-4">Saved with Plot {created.plotNo}{created.snapshot?.project?.name ? `, ${created.snapshot.project.name}` : ''}. Find it again under Receipts &amp; statements, or in the plot's history.</p>
           {!lead?.phone && <p className="text-xs text-amber-700 mt-3">This customer has no phone number saved, so WhatsApp will ask who to send it to.</p>}
           <button type="button" onClick={onClose} className="mt-6 text-sm font-semibold text-slate-500 hover:text-slate-800">
             Done
@@ -334,7 +356,7 @@ function ShareDocumentFlow({ leads, properties, payments, initial, actor, onCrea
 
           <section className="space-y-4">
             <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wider">1. Customer &amp; plot</h3>
-            <CustomerPlotPicker leads={leads} properties={properties} value={target} onChange={setTarget} plotLabel="Plot" />
+            <CustomerPlotPicker leads={leads} properties={properties} value={target} onChange={setTarget} requirePlot />
           </section>
 
           <section className="space-y-4">
@@ -500,6 +522,7 @@ export default function DocumentsPage({ leads = [], properties = [], onShowToast
     const url = getDocumentShareUrl(d)
     try {
       await navigator.clipboard.writeText(url)
+      logDocumentShared(d.id, 'Link')
       onShowToast?.('Link copied to clipboard', 'success')
     } catch {
       await alert({
@@ -622,7 +645,7 @@ export default function DocumentsPage({ leads = [], properties = [], onShowToast
                     <p className="text-xs text-slate-500 truncate">
                       {d.snapshot?.customer?.name || 'Customer'}
                       {d.snapshot?.project?.name ? ` · ${d.snapshot.project.name}` : ''}
-                      {d.plotNo ? ` · Plot ${d.plotNo}` : ''}
+                      {d.plotNo ? ` · Plot ${d.plotNo}` : ' · No plot linked'}
                     </p>
                     <p className="text-[11px] text-slate-400">
                       {fmtDate(d.createdAt)}
@@ -636,9 +659,10 @@ export default function DocumentsPage({ leads = [], properties = [], onShowToast
                     href={`https://wa.me/${whatsappNumber(d.snapshot?.customer?.phone)}?text=${encodeURIComponent(shareText(d, d.message))}`}
                     target="_blank"
                     rel="noreferrer"
+                    onClick={() => logDocumentShared(d.id, 'WhatsApp')}
                     className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-bold text-[#128C7E] hover:bg-emerald-50"
                   >
-                    <MessageCircle className="w-4 h-4" /> WhatsApp
+                    <WhatsAppIcon className="w-4 h-4" /> WhatsApp
                   </a>
                   <button type="button" onClick={() => copyLink(d)} className="p-2 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100" aria-label={`Copy link for ${d.title}`} title="Copy link">
                     <Copy className="w-4 h-4" />

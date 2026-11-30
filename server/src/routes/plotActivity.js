@@ -2,6 +2,7 @@ import { Router } from 'express'
 import { getDb } from '../config/db.js'
 import { actorOf } from '../lib/land.js'
 import { buildPlotActivityWorkbook } from '../lib/plotActivityExport.js'
+import { resolvePlotLink } from '../lib/paymentLinks.js'
 
 /**
  * Plot-wise activity log.
@@ -258,7 +259,16 @@ router.get('/', async (req, res) => {
       booking = bdoc?.booking || null
     }
 
-    return res.json({ success: true, activities, legacyPayments, relatedLeads, relatedVisits, documents, booking })
+    // What was sent to customers for this plot, and the receipts / statements made for it
+    let shares = []
+    let generatedDocuments = []
+    if (plotUid || plotNo) {
+      const where = [plotUid && { plotUid }, plotNo && { plotNo: norm(plotNo), ...(phase ? { phase: { $in: [phase, null, ''] } } : {}) }].filter(Boolean)
+      shares = await db.collection('document_shares').find({ propertyId: { $in: ids }, $or: where }, { projection: { _id: 0 } }).sort({ createdAt: -1 }).limit(100).toArray()
+      generatedDocuments = await db.collection('customer_documents').find({ propertyId: { $in: ids }, $or: where }, { projection: { _id: 0, snapshot: 0 } }).sort({ createdAt: -1 }).limit(50).toArray()
+    }
+
+    return res.json({ success: true, activities, legacyPayments, relatedLeads, relatedVisits, documents, shares, generatedDocuments, booking })
   } catch (err) {
     console.error('Error fetching plot activity:', err.message)
     return res.status(500).json({ success: false, error: err.message })
@@ -432,7 +442,7 @@ router.put('/booking', async (req, res) => {
  */
 router.post('/', async (req, res) => {
   try {
-    const { propertyId, propertyName, phase, plotUid, plotNo, type = 'note', title, amount, mode, referenceNo, paidOn, note, actor, documentIds, clientRequestId, status, leadId } = req.body || {}
+    const { propertyId, propertyName, phase, plotUid, plotNo, type = 'note', title, amount, mode, referenceNo, paidOn, note, actor, documentIds, clientRequestId, status, leadId, customerId } = req.body || {}
 
     if (!propertyId || !norm(plotNo)) {
       return res.status(400).json({ success: false, error: 'propertyId and plotNo are required' })
@@ -475,14 +485,25 @@ router.post('/', async (req, res) => {
       record.title = norm(title) || `Payment of ₹${num.toLocaleString('en-IN')} received`
       // Only "Received" money counts towards the balance
       record.status = PAYMENT_STATUS.includes(status) ? status : 'Received'
-      // The customer (lead) this payment belongs to, when the buyer is linked
+      // Every payment belongs to a customer, a project and a plot
+      const db1 = await getDb()
       if (norm(leadId)) {
-        const db1 = await getDb()
-        const lead = await db1.collection('leads').findOne({ id: norm(leadId) }, { projection: { _id: 0, id: 1, name: 1 } })
+        const lead = await db1.collection('leads').findOne({ id: norm(leadId) }, { projection: { _id: 0, id: 1, name: 1, customerId: 1 } })
         if (!lead) return res.status(400).json({ success: false, error: 'The linked customer no longer exists' })
         record.leadId = lead.id
+        record.customerId = lead.customerId || null
         record.customerName = lead.name
+      } else if (norm(customerId)) {
+        const cust = await db1.collection('customers').findOne({ id: norm(customerId) }, { projection: { _id: 0, id: 1, name: 1 } })
+        if (!cust) return res.status(400).json({ success: false, error: 'The linked customer no longer exists' })
+        record.customerId = cust.id
+        record.customerName = cust.name
+      } else {
+        return res.status(400).json({ success: false, error: 'Choose the customer this payment is from.' })
       }
+      const pl = await resolvePlotLink(db1, { propertyId, plotUid, plotNo, phase })
+      if (pl.error) return res.status(400).json({ success: false, error: pl.error })
+      record.propertyName = pl.link.property || record.propertyName
       // Plot documents chosen to go with this payment (ids from plot_documents)
       if (Array.isArray(documentIds)) {
         const ids = documentIds.map((d) => norm(d).slice(0, 60)).filter(Boolean).slice(0, 20)

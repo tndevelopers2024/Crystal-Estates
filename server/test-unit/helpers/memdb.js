@@ -31,8 +31,9 @@ function project(doc, proj) {
   return d
 }
 
-function applyUpdate(doc, u) {
+function applyUpdate(doc, u, inserting = false) {
   for (const [k, v] of Object.entries(u.$set || {})) doc[k] = structuredClone(v)
+  if (inserting) for (const [k, v] of Object.entries(u.$setOnInsert || {})) doc[k] = structuredClone(v)
   for (const [k, v] of Object.entries(u.$push || {})) {
     doc[k] ||= []
     if (v && typeof v === 'object' && '$each' in v) {
@@ -57,6 +58,7 @@ export function makeDb() {
             rows = [...rows].sort((a, b) => (a[k] < b[k] ? -dir : a[k] > b[k] ? dir : 0))
             return c
           },
+          skip(n) { rows = rows.slice(n); return c },
           limit(n) { rows = rows.slice(0, n); return c },
           async toArray() { return rows.map((r) => project(r, o.projection)) },
         }
@@ -66,7 +68,37 @@ export function makeDb() {
       async insertOne(d) { this.rows.push(structuredClone(d)); return { insertedId: d.id } },
       async insertMany(ds) { ds.forEach((d) => this.rows.push(structuredClone(d))) },
       async replaceOne(q, d) { const i = this.rows.findIndex((r) => matches(r, q)); if (i >= 0) this.rows[i] = structuredClone(d) },
-      async updateOne(q, u) { const r = this.rows.find((d) => matches(d, q)); if (r) applyUpdate(r, u); return { matchedCount: r ? 1 : 0 } },
+      async updateOne(q, u, o = {}) {
+        const r = this.rows.find((d) => matches(d, q))
+        if (r) applyUpdate(r, u)
+        else if (o.upsert) {
+          const fresh = Object.fromEntries(Object.entries(q).filter(([k, v]) => !k.startsWith('$') && (v === null || typeof v !== 'object')))
+          applyUpdate(fresh, u, true)
+          this.rows.push(fresh)
+        }
+        return { matchedCount: r ? 1 : 0 }
+      },
+      async findOneAndUpdate(q, u, o = {}) {
+        const r = this.rows.find((d) => matches(d, q))
+        if (!r) return null
+        const before = structuredClone(r)
+        applyUpdate(r, u)
+        return o.returnDocument === 'after' ? structuredClone(r) : before
+      },
+      // just enough for the totals the customer list asks for: one $group over everything
+      aggregate(pipeline) {
+        const rows = this.rows
+        const ev = (e, d) => {
+          if (typeof e === 'string' && e.startsWith('$')) return get(d, e.slice(1))
+          if (e && typeof e === 'object' && !Array.isArray(e)) {
+            if ('$ifNull' in e) return ev(e.$ifNull[0], d) ?? ev(e.$ifNull[1], d)
+            if ('$cond' in e) return ev(e.$cond[0], d) ? ev(e.$cond[1], d) : ev(e.$cond[2], d)
+            if ('$eq' in e) return ev(e.$eq[0], d) === ev(e.$eq[1], d)
+          }
+          return e
+        }
+        return { async toArray() { const g = pipeline.find((p) => p.$group)?.$group; if (!g) return rows; const out = { _id: null }; for (const [k, v] of Object.entries(g)) if (k !== '_id' && v.$sum !== undefined) out[k] = rows.reduce((t, d) => t + (Number(ev(v.$sum, d)) || 0), 0); return [out] } }
+      },
       async updateMany(q, u) { this.rows.filter((d) => matches(d, q)).forEach((r) => applyUpdate(r, u)) },
       async deleteOne(q) { const i = this.rows.findIndex((r) => matches(r, q)); if (i >= 0) this.rows.splice(i, 1); return { deletedCount: i >= 0 ? 1 : 0 } },
       async deleteMany(q) { const n = this.rows.length; this.rows = this.rows.filter((r) => !matches(r, q)); return { deletedCount: n - this.rows.length } },

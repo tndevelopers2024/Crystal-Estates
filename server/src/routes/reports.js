@@ -8,7 +8,9 @@ import {
   buildCustomerPaymentsWorkbook,
   buildPaymentReportsData,
   buildPlotPaymentsWorkbook,
+  paymentHistoryRows,
 } from '../lib/paymentReports.js'
+import { loadCentralPayments } from '../lib/centralPayments.js'
 
 const router = Router()
 router.use(requireUser)
@@ -21,6 +23,29 @@ async function sendWorkbook(res, built) {
   await built.workbook.xlsx.write(res)
   res.end()
 }
+
+/**
+ * GET /api/reports/payment-detail?id=
+ * One payment with everything around it: the customer's other payments on the same plot and overall,
+ * the broker, and the complete history (recorded, edited, plot history, customer timeline, documents sent, broker log).
+ */
+router.get('/payment-detail', async (req, res) => {
+  try {
+    const db = await getDb()
+    const all = await loadCentralPayments(db)
+    const payment = all.find((p) => p.id === String(req.query.id || ''))
+    if (!payment) return res.status(404).json({ success: false, error: 'Payment not found' })
+    const who = (p) => p.customerId || p.leadId
+    const sameCustomer = who(payment) ? all.filter((p) => who(p) === who(payment) && p.id !== payment.id && !['Broker Commission', 'Land Commission'].includes(p.sourceModule)) : []
+    const sameDeal = payment.plotNo ? sameCustomer.filter((p) => p.plotNo === payment.plotNo && p.propertyId === payment.propertyId) : []
+    const commission = payment.brokerId ? all.filter((p) => p.brokerId === payment.brokerId && ['Broker Commission', 'Land Commission'].includes(p.sourceModule) && (!who(payment) || who(p) === who(payment) || p.leadName === payment.leadName)) : []
+    const history = await paymentHistoryRows(db, [payment])
+    return res.json({ success: true, payment, sameDeal, otherPayments: sameCustomer.filter((p) => !sameDeal.includes(p)), commission, history })
+  } catch (err) {
+    console.error('Payment detail error:', err.message)
+    return res.status(500).json({ success: false, error: 'Could not load the payment.' })
+  }
+})
 
 /** GET /api/reports/overview — unified plot, customer, and broker payment ledger */
 router.get('/overview', async (req, res) => {
@@ -90,8 +115,10 @@ router.get('/export/all-payments', async (req, res) => {
   try {
     const db = await getDb()
     const scope = req.query.scope === 'filtered' ? 'filtered' : 'all'
+    const ids = String(req.query.ids || '').split(',').map((x) => x.trim()).filter(Boolean).slice(0, 500)
     const built = await buildCentralPaymentsWorkbook(db, {
       scope,
+      ids,
       filters: {
         q: req.query.q,
         dateFrom: req.query.dateFrom,

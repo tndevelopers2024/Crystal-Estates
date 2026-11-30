@@ -53,7 +53,8 @@ const S = {}
 const leadOwner = () => ({ type: 'lead', leadId: S.lead.id })
 const refQuery = () => `/brokers/referral?type=lead&leadId=${S.lead.id}`
 
-await db.collection('featured_plots').insertOne({ id: 'ce-1', projectId: 'soma', name: 'Somamangalam' })
+await db.collection('featured_plots').insertOne({ id: 'ce-1', projectId: 'soma', name: 'Somamangalam', plots: [{ uid: 'u12', plotNo: '12' }] })
+const PLOT = { propertyId: 'ce-1', plotUid: 'u12', plotNo: '12' }
 
 test('directory: add, validate, edit (logged)', async () => {
   const r = await post('/brokers', { name: 'Suresh', phone: '9000000001', defaultCommission: { type: 'percent', value: 2 } })
@@ -116,7 +117,7 @@ test('lead: assign a broker, agreed price, commission and its payments', async (
 
 test('lead payments: status, agreed price, pending balance, edit', async () => {
   const id = S.lead.id
-  const a = await post(`/leads/${id}/payments`, { amount: 300000, paymentFor: 'Token advance', mode: 'Cheque', referenceNo: 'CH1', status: 'Pending clearance', note: 'Cheque to be cleared' })
+  const a = await post(`/leads/${id}/payments`, { amount: 300000, paymentFor: 'Token advance', mode: 'Cheque', referenceNo: 'CH1', ...PLOT, status: 'Pending clearance', note: 'Cheque to be cleared' })
   assert.equal(a.payment.status, 'Pending clearance')
   let all = (await get('/leads/payments/all')).payments.find((p) => p.id === a.payment.id)
   assert.equal(all.balance, 1000000, 'money that has not cleared does not count')
@@ -130,7 +131,7 @@ test('lead payments: status, agreed price, pending balance, edit', async () => {
   assert.equal(all.note, 'Cleared on 5 Aug')
   assert.ok(db.cols.leads.rows.find((l) => l.id === id).payments.find((p) => p.id === a.payment.id).status === 'Received', 'the lead copy stays in step')
 
-  assert.equal((await post(`/leads/${id}/payments`, { amount: 800000, paymentFor: 'Part payment', mode: 'UPI' })).status, 400, 'more than the pending balance')
+  assert.equal((await post(`/leads/${id}/payments`, { amount: 800000, paymentFor: 'Part payment', mode: 'UPI', ...PLOT })).status, 400, 'more than the pending balance')
   assert.equal((await patch(`/leads/payments/${a.payment.id}`, { amount: 2000000 })).status, 400)
   assert.equal((await patch(`/leads/payments/${a.payment.id}`, { amount: 350000 })).payment.amount, 350000)
   assert.equal((await patch('/leads/payments/nope', { amount: 1 })).status, 404)

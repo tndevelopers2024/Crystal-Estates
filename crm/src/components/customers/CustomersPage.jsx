@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Search, Plus, Users, UserCheck, Archive, Wallet, ChevronRight, Loader2, AlertCircle, DownloadCloud, Phone, Mail } from 'lucide-react'
+import { Search, Plus, Users, UserCheck, Archive, Wallet, ChevronRight, Loader2, AlertCircle, DownloadCloud, Phone, Mail, FileSpreadsheet, X } from 'lucide-react'
 import { fetchCustomers, createCustomer, importCustomersFromLeads } from '../../lib/api'
+import { downloadServerExcel } from '../../lib/exportApi'
 import { formatRupees } from '../../lib/plotUtils'
 import { useDialog } from '../../context/DialogContext'
 import SidePanel from '../common/SidePanel'
@@ -16,7 +17,7 @@ const STATUS_TABS = [
 ]
 
 /** Customer directory: search, filter, add and open profiles. */
-export default function CustomersPage({ onShowToast }) {
+export default function CustomersPage({ onShowToast, properties = [] }) {
   const navigate = useNavigate()
   const { confirm, alert } = useDialog()
   const [query, setQuery] = useState('')
@@ -33,6 +34,9 @@ export default function CustomersPage({ onShowToast }) {
   const [error, setError] = useState('')
   const [addOpen, setAddOpen] = useState(false)
   const [importing, setImporting] = useState(false)
+  const [exporting, setExporting] = useState(false)
+  // Customers ticked for export. Kept while searching or switching tabs, so people from different searches can go in one file.
+  const [selected, setSelected] = useState(() => new Set())
   const requestRef = useRef(0)
 
   useEffect(() => {
@@ -100,6 +104,51 @@ export default function CustomersPage({ onShowToast }) {
     navigate(`/customers/${data.customer.id}`)
   }
 
+  // The Excel file follows what is on screen: the search and the Active / Archived / All tab
+  const handleExport = async () => {
+    setExporting(true)
+    try {
+      const params = new URLSearchParams({ status })
+      if (debounced) params.set('q', debounced)
+      const name = await downloadServerExcel(`/api/customers/export?${params}`, 'Customers.xlsx')
+      onShowToast?.(`Downloaded ${name}`, 'success')
+    } catch (err) {
+      onShowToast?.(err.message || 'Could not export customers', 'error')
+    } finally {
+      setExporting(false)
+    }
+  }
+
+  const toggleOne = (id) =>
+    setSelected((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  const allShown = rows.length > 0 && rows.every((c) => selected.has(c.id))
+  const someShown = rows.some((c) => selected.has(c.id))
+  const toggleAllShown = () =>
+    setSelected((prev) => {
+      const next = new Set(prev)
+      if (allShown) rows.forEach((c) => next.delete(c.id))
+      else rows.forEach((c) => next.add(c.id))
+      return next
+    })
+
+  // One customer or several: the file holds their full records (profile, plots, payments, visits, activity, documents)
+  const exportCustomers = async (ids) => {
+    setExporting(true)
+    try {
+      const name = await downloadServerExcel(`/api/customers/export?ids=${ids.map(encodeURIComponent).join(',')}`, ids.length === 1 ? 'Customer.xlsx' : 'Customers.xlsx')
+      onShowToast?.(`Downloaded ${name}`, 'success')
+    } catch (err) {
+      onShowToast?.(err.message || 'Could not export customers', 'error')
+    } finally {
+      setExporting(false)
+    }
+  }
+
   const handleImport = async () => {
     const ok = await confirm({
       title: 'Import customers from leads',
@@ -140,6 +189,16 @@ export default function CustomersPage({ onShowToast }) {
           <p className="text-sm text-slate-500">Every contacted lead becomes a customer profile with its full history.</p>
         </div>
         <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={handleExport}
+            disabled={exporting || (!loading && total === 0)}
+            title="Download the customers shown (with their payments and leads) as an Excel file"
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-sm font-semibold rounded-xl disabled:opacity-60"
+          >
+            {exporting ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileSpreadsheet className="w-4 h-4" />}
+            Export to Excel
+          </button>
           <button
             type="button"
             onClick={handleImport}
@@ -235,11 +294,21 @@ export default function CustomersPage({ onShowToast }) {
             <table className="hidden md:table w-full text-sm">
               <thead>
                 <tr className="text-left text-[11px] font-bold uppercase tracking-wider text-slate-400 border-b border-slate-100">
+                  <th className="pl-4 pr-1 py-3 w-10">
+                    <input
+                      type="checkbox"
+                      checked={allShown}
+                      ref={(el) => el && (el.indeterminate = someShown && !allShown)}
+                      onChange={toggleAllShown}
+                      aria-label="Select all customers shown"
+                      className="w-4 h-4 rounded accent-[#0F3D2E] cursor-pointer"
+                    />
+                  </th>
                   <th className="px-4 py-3">Customer</th>
                   <th className="px-4 py-3">Interested in</th>
                   <th className="px-4 py-3 text-right">Paid</th>
                   <th className="px-4 py-3">Last activity</th>
-                  <th className="px-4 py-3 w-8" aria-label="Open" />
+                  <th className="px-2 py-3 w-20" aria-label="Actions" />
                 </tr>
               </thead>
               <tbody>
@@ -247,8 +316,11 @@ export default function CustomersPage({ onShowToast }) {
                   <tr
                     key={c.id}
                     onClick={() => navigate(`/customers/${c.id}`)}
-                    className="border-b border-slate-50 last:border-0 hover:bg-slate-50/70 cursor-pointer"
+                    className={`border-b border-slate-50 last:border-0 hover:bg-slate-50/70 cursor-pointer ${selected.has(c.id) ? 'bg-emerald-50/50' : ''}`}
                   >
+                    <td className="pl-4 pr-1 py-3" onClick={(e) => e.stopPropagation()}>
+                      <input type="checkbox" checked={selected.has(c.id)} onChange={() => toggleOne(c.id)} aria-label={`Select ${c.name}`} className="w-4 h-4 rounded accent-[#0F3D2E] cursor-pointer" />
+                    </td>
                     <td className="px-4 py-3">
                       <div className="flex items-center gap-3 min-w-0">
                         <span className="w-9 h-9 rounded-full bg-[#0F3D2E]/10 text-[#0F3D2E] text-xs font-bold flex items-center justify-center shrink-0">{initials(c.name)}</span>
@@ -281,8 +353,23 @@ export default function CustomersPage({ onShowToast }) {
                     </td>
                     <td className="px-4 py-3 text-right font-semibold tabular-nums text-slate-800">{c.totalPaid ? formatRupees(c.totalPaid) : '—'}</td>
                     <td className="px-4 py-3 text-xs text-slate-500">{relativeTime(c.lastActivityAt || c.updatedAt)}</td>
-                    <td className="px-4 py-3 text-slate-300">
-                      <ChevronRight className="w-4 h-4" />
+                    <td className="px-2 py-3 text-slate-300">
+                      <div className="flex items-center justify-end gap-1">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            exportCustomers([c.id])
+                          }}
+                          disabled={exporting}
+                          title={`Export ${c.name} to Excel`}
+                          aria-label={`Export ${c.name} to Excel`}
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-[#0F3D2E] hover:bg-slate-100 disabled:opacity-50"
+                        >
+                          <FileSpreadsheet className="w-4 h-4" />
+                        </button>
+                        <ChevronRight className="w-4 h-4" />
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -292,8 +379,11 @@ export default function CustomersPage({ onShowToast }) {
             {/* Mobile cards */}
             <ul className="md:hidden divide-y divide-slate-100">
               {rows.map((c) => (
-                <li key={c.id}>
-                  <button type="button" onClick={() => navigate(`/customers/${c.id}`)} className="w-full p-4 flex items-center gap-3 text-left hover:bg-slate-50">
+                <li key={c.id} className={`flex items-center ${selected.has(c.id) ? 'bg-emerald-50/50' : ''}`}>
+                  <label className="pl-4 pr-1 py-6 cursor-pointer shrink-0">
+                    <input type="checkbox" checked={selected.has(c.id)} onChange={() => toggleOne(c.id)} aria-label={`Select ${c.name}`} className="w-5 h-5 rounded accent-[#0F3D2E]" />
+                  </label>
+                  <button type="button" onClick={() => navigate(`/customers/${c.id}`)} className="flex-1 min-w-0 p-4 pl-3 flex items-center gap-3 text-left hover:bg-slate-50">
                     <span className="w-10 h-10 rounded-full bg-[#0F3D2E]/10 text-[#0F3D2E] text-xs font-bold flex items-center justify-center shrink-0">{initials(c.name)}</span>
                     <span className="flex-1 min-w-0">
                       <span className="flex items-center gap-2">
@@ -341,8 +431,31 @@ export default function CustomersPage({ onShowToast }) {
         )}
       </div>
 
+      {selected.size > 0 && (
+        <div
+          role="region"
+          aria-label="Selected customers"
+          className="fixed z-30 bottom-4 left-4 right-4 sm:left-auto sm:right-6 sm:w-auto flex items-center gap-2 sm:gap-3 bg-[#0F3D2E] text-white rounded-2xl shadow-xl px-3 sm:px-4 py-2.5"
+        >
+          <span className="text-sm font-bold whitespace-nowrap pl-1">{selected.size} selected</span>
+          <button
+            type="button"
+            onClick={() => exportCustomers([...selected])}
+            disabled={exporting}
+            className="ml-auto inline-flex items-center gap-1.5 px-3.5 py-2 bg-white text-[#0F3D2E] text-sm font-bold rounded-xl hover:bg-emerald-50 disabled:opacity-60"
+          >
+            {exporting ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileSpreadsheet className="w-4 h-4" />}
+            Export to Excel
+          </button>
+          <button type="button" onClick={() => setSelected(new Set())} className="p-2 rounded-xl hover:bg-white/10" aria-label="Clear selection" title="Clear selection">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       <SidePanel open={addOpen} onClose={() => setAddOpen(false)} title="Add customer" subtitle="Create a profile by hand" icon={Users} width="max-w-2xl">
         <CustomerDetailsForm
+          properties={properties}
           onSubmit={handleCreate}
           onCancel={() => setAddOpen(false)}
           onOpenExisting={(id) => {

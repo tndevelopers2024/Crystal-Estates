@@ -6,7 +6,6 @@ import {
   Compass,
   MapPin,
   Maximize2,
-  MessageCircle,
   Minimize2,
   Minus,
   Phone,
@@ -18,6 +17,7 @@ import {
   Square,
   X,
 } from 'lucide-react'
+import WhatsAppIcon from '../common/WhatsAppIcon'
 import { SIZES, STATUS, STATUS_ORDER, cls } from './status'
 
 /* ───────── Primitives ───────── */
@@ -290,7 +290,7 @@ export function PlotDetails({ no, group, statusText, price, specs, hasRecord, fl
           <CalendarCheck size={15} /> Book site visit
         </button>
         <a className="l3d-btn l3d-btn--wa" href={waUrl} target="_blank" rel="noopener noreferrer">
-          <MessageCircle size={15} /> WhatsApp
+          <WhatsAppIcon size={15} /> WhatsApp
         </a>
       </div>
     </section>
@@ -307,7 +307,7 @@ export function ActionBar({ onEnquire, waUrl, telUrl, mapUrl }) {
         <span>Enquire</span>
       </button>
       <a href={waUrl} target="_blank" rel="noopener noreferrer">
-        <MessageCircle size={16} />
+        <WhatsAppIcon size={16} />
         <span>WhatsApp</span>
       </a>
       <a href={telUrl}>

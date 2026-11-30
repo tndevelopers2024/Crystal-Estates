@@ -4,7 +4,8 @@ import { Building2, Users, Trophy, IndianRupee, Percent, Search, Download, Layou
 import { useAuth } from '../../context/AuthContext'
 import { usePayments } from '../../hooks/usePayments'
 import { Card, StatCard, EmptyState, LoadingBlock, BarList, Badge, btnGhost, inputCls } from '../common/PageKit'
-import { inventoryByProject, agentStats, countBy, shortRupees, sumPayments, downloadCsv } from '../../lib/analytics'
+import { inventoryByProject, agentStats, countBy, shortRupees, sumPayments } from '../../lib/analytics'
+import { exportTableExcel } from '../../lib/exportApi'
 import PaymentTrackingPanel from './PaymentTrackingPanel'
 
 /** Executive view: portfolio inventory, team performance and lead sources. */
@@ -31,31 +32,55 @@ export default function ManagementView({ properties = [], leads = [], visits = [
 
   const shown = inventory.filter((p) => !q.trim() || `${p.name} ${p.location}`.toLowerCase().includes(q.trim().toLowerCase()))
 
+  const [exporting, setExporting] = useState('')
+  const runExport = async (key, config) => {
+    setExporting(key)
+    try {
+      await exportTableExcel(config)
+    } catch (err) {
+      console.error(err)
+    } finally {
+      setExporting('')
+    }
+  }
+
   const exportInventory = () =>
-    downloadCsv('crystal-estates-inventory.csv', [
-      { label: 'Project', value: 'name' },
-      { label: 'Location', value: 'location' },
-      { label: 'Total plots', value: 'total' },
-      { label: 'Available', value: 'Available' },
-      { label: 'Booked', value: 'Booked' },
-      { label: 'Sold', value: 'Sold' },
-      { label: 'Blocked', value: 'Blocked' },
-      { label: 'Sell-through %', value: 'sellThrough' },
-      { label: 'Available value (INR)', value: 'availableValue' },
-    ], shown)
+    runExport('inventory', {
+      title: 'Inventory by project',
+      filename: 'Inventory-by-project',
+      scope: q.trim() ? `Projects matching “${q.trim()}”` : 'All projects',
+      columns: [
+        { label: 'Project', value: 'name', width: 28 },
+        { label: 'Location', value: 'location', width: 24 },
+        { label: 'Total plots', value: 'total', type: 'int', total: true },
+        { label: 'Available', value: 'Available', type: 'int', total: true },
+        { label: 'Booked', value: 'Booked', type: 'int', total: true },
+        { label: 'Sold', value: 'Sold', type: 'int', total: true },
+        { label: 'Blocked', value: 'Blocked', type: 'int', total: true },
+        { label: 'Sell-through %', value: 'sellThrough', type: 'pct' },
+        { label: 'Available value (₹)', value: 'availableValue', type: 'money', total: true },
+      ],
+      rows: shown,
+    })
 
   const exportAgents = () =>
-    downloadCsv('crystal-estates-team-performance.csv', [
-      { label: 'Agent', value: 'name' },
-      { label: 'Leads', value: 'leads' },
-      { label: 'Active', value: 'active' },
-      { label: 'Won', value: 'won' },
-      { label: 'Lost', value: 'lost' },
-      { label: 'Conversion %', value: 'conversion' },
-      { label: 'Open follow-ups', value: 'followUps' },
-      { label: 'Site visits', value: 'visits' },
-      { label: 'Visits completed', value: 'visitsDone' },
-    ], agents)
+    runExport('agents', {
+      title: 'Team performance',
+      filename: 'Team-performance',
+      scope: 'All agents',
+      columns: [
+        { label: 'Agent', value: 'name', width: 24 },
+        { label: 'Leads', value: 'leads', type: 'int', total: true },
+        { label: 'Active', value: 'active', type: 'int', total: true },
+        { label: 'Won', value: 'won', type: 'int', total: true },
+        { label: 'Lost', value: 'lost', type: 'int', total: true },
+        { label: 'Conversion %', value: 'conversion', type: 'pct' },
+        { label: 'Open follow-ups', value: 'followUps', type: 'int', total: true },
+        { label: 'Site visits', value: 'visits', type: 'int', total: true },
+        { label: 'Visits completed', value: 'visitsDone', type: 'int', total: true },
+      ],
+      rows: agents,
+    })
 
   return (
     <div className="space-y-5 pb-10">
@@ -84,7 +109,7 @@ export default function ManagementView({ properties = [], leads = [], visits = [
               <input className={`${inputCls} !py-2 !text-xs pl-8 w-48`} placeholder="Filter projects" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Filter projects" />
             </div>
             <button type="button" className={btnGhost} onClick={exportInventory} disabled={!shown.length}>
-              <Download className="w-3.5 h-3.5" /> CSV
+              <Download className="w-3.5 h-3.5" /> {exporting === 'inventory' ? 'Preparing…' : 'Excel'}
             </button>
           </>
         }
@@ -145,7 +170,7 @@ export default function ManagementView({ properties = [], leads = [], visits = [
         bodyClassName="p-0"
         actions={
           <button type="button" className={btnGhost} onClick={exportAgents} disabled={!agents.length}>
-            <Download className="w-3.5 h-3.5" /> CSV
+            <Download className="w-3.5 h-3.5" /> {exporting === 'agents' ? 'Preparing…' : 'Excel'}
           </button>
         }
       >

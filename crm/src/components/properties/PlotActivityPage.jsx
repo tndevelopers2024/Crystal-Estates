@@ -22,7 +22,7 @@ import {
   CheckCircle2,
   AlertCircle,
 } from 'lucide-react'
-import { fetchPlotActivity, fetchPlotActivitySummary, addPlotActivity, exportPlotActivityExcel } from '../../lib/api'
+import { fetchPlotActivity, fetchPlotActivitySummary, addPlotActivity, exportPlotActivityExcel, getDocumentShareUrl } from '../../lib/api'
 import { ensurePlotUids, formatRupees, plotsForPhase, statusGroup } from '../../lib/plotUtils'
 import { useAuth } from '../../context/AuthContext'
 
@@ -109,6 +109,8 @@ export default function PlotActivityPage({ properties = [], loading = false, onS
     relatedLeads: [],
     relatedVisits: [],
     documents: [],
+    shares: [],
+    generatedDocuments: [],
     booking: null,
   })
   const [historyLoading, setHistoryLoading] = useState(false)
@@ -242,6 +244,8 @@ export default function PlotActivityPage({ properties = [], loading = false, onS
         relatedLeads: data.relatedLeads || [],
         relatedVisits: data.relatedVisits || [],
         documents: data.documents || [],
+        shares: data.shares || [],
+        generatedDocuments: data.generatedDocuments || [],
         booking: data.booking || null,
       })
     } catch (err) {
@@ -765,6 +769,9 @@ export default function PlotActivityPage({ properties = [], loading = false, onS
                                 {item.subtitle && (
                                   <p className="text-xs text-slate-600 mt-1">{item.subtitle}</p>
                                 )}
+                                {item.customerName && (item.type === 'payment' || item.type === 'document') && (
+                                  <p className="text-xs text-slate-500 mt-0.5">Customer: <strong className="font-semibold text-slate-700">{item.customerName}</strong></p>
+                                )}
                                 {item.type === 'payment' && (
                                   <p className="text-xs text-slate-600 mt-1">
                                     {[
@@ -812,6 +819,53 @@ export default function PlotActivityPage({ properties = [], loading = false, onS
                       )
                     })}
                   </ol>
+                )}
+
+                {/* What was sent to customers for this plot, and the receipts / statements made for it */}
+                {(history.shares?.length > 0 || history.generatedDocuments?.length > 0) && (categoryTab === 'all' || categoryTab === 'documents') && (
+                  <div className="mt-5 pt-4 border-t border-slate-100 space-y-4">
+                    {history.shares?.length > 0 && (
+                      <div>
+                        <p className="text-xs font-bold text-slate-700 uppercase tracking-wider mb-2">Sent to customers ({history.shares.length})</p>
+                        <ul className="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white">
+                          {history.shares.map((sh) => (
+                            <li key={sh.id} className="px-3 py-2.5 flex flex-wrap items-start justify-between gap-x-3 gap-y-1">
+                              <div className="min-w-0">
+                                <p className="text-xs font-semibold text-slate-900 truncate">{(sh.documents || []).map((d) => d.label).join(', ') || 'Documents'}</p>
+                                <p className="text-[11px] text-slate-500">
+                                  {sh.channel === 'email' ? 'Email' : 'WhatsApp'} to {sh.recipient?.name || 'customer'}
+                                  {sh.to ? ` · ${sh.to}` : ''}
+                                  {sh.payment ? ` · with ${sh.payment.paymentFor} ${formatRupees(sh.payment.amount)}` : ''}
+                                </p>
+                                {sh.error && <p className="text-[11px] text-rose-600">{sh.error}</p>}
+                              </div>
+                              <div className="text-right shrink-0">
+                                <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${sh.status === 'sent' ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-rose-50 text-rose-700 border-rose-200'}`}>{sh.status === 'sent' ? 'Sent' : 'Failed'}</span>
+                                <p className="text-[11px] text-slate-400 mt-0.5">{formatDateTime(sh.sentAt || sh.createdAt)}{sh.by?.name ? ` · ${sh.by.name}` : ''}</p>
+                              </div>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                    {history.generatedDocuments?.length > 0 && (
+                      <div>
+                        <p className="text-xs font-bold text-slate-700 uppercase tracking-wider mb-2">Receipts, statements and shared files ({history.generatedDocuments.length})</p>
+                        <ul className="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white">
+                          {history.generatedDocuments.map((d) => (
+                            <li key={d.id} className="px-3 py-2.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                              <div className="min-w-0">
+                                <p className="text-xs font-semibold text-slate-900 truncate">{d.title} <span className="font-normal text-slate-400">· {d.number}</span></p>
+                                <p className="text-[11px] text-slate-500">{[d.type, d.createdBy?.name && `by ${d.createdBy.name}`, formatDateTime(d.createdAt)].filter(Boolean).join(' · ')}</p>
+                              </div>
+                              <a href={getDocumentShareUrl(d)} target="_blank" rel="noreferrer" className="text-xs font-bold text-[#0F3D2E] hover:underline shrink-0">Open</a>
+                            </li>
+                          ))}
+                        </ul>
+                        <p className="text-[11px] text-slate-400 mt-1.5">To send one again, use Documents → Receipts &amp; statements.</p>
+                      </div>
+                    )}
+                  </div>
                 )}
 
                 {/* Attached Documents Quick Summary */}

@@ -4,6 +4,9 @@ import { MANUAL_TYPES, toLocalInput, fmtDate } from './activityTypes'
 import { BrokerSelect } from '../land/Parties'
 import { useOptions } from '../../hooks/useOptions'
 import { formatRupees } from '../../lib/plotUtils'
+import ProjectPlotPicker, { NO_PLOT, hasPlot, resolveTarget } from '../common/ProjectPlotPicker'
+import { PAYMENT_STATUSES } from '../leads/LeadMoney'
+import { PaymentDocumentSection } from '../documents/PlotDocumentSharing'
 
 const PAYMENT_MODES = ['UPI', 'Bank Transfer / RTGS / NEFT', 'Cheque', 'Cash', 'Credit / Debit Card']
 const PAYMENT_FOR_OPTIONS = ['Token advance', 'Booking advance', 'Part payment', 'Full payment', 'Registration advance']
@@ -43,9 +46,12 @@ function FormShell({ onSubmit, error, saving, submitLabel, onCancel, children })
 }
 
 /**
- * Reusable payment fields (rendered as a div so it can live inline inside another form or inside a SidePanel).
+ * Payment form used on the customer profile (and when adding a customer).
+ * A payment always belongs to the customer, a project and a plot, so the project
+ * and plot are required. For a new payment the plot's documents can be sent with it.
+ * onSave(payload, share) — share = { channels, documentIds } when documents were chosen.
  */
-export function CustomerPaymentFields({ initial = null, onSave, onCancel, saving = false, submitLabel }) {
+export function CustomerPaymentFields({ initial = null, onSave, onCancel, saving = false, submitLabel, properties = [], defaultTarget = null, recipient = null, allowDocuments = false }) {
   const modes = useOptions('paymentMode', PAYMENT_MODES)
   const [f, setF] = useState(() => ({
     paymentFor: initial?.paymentFor || PAYMENT_FOR_OPTIONS[0],
@@ -53,25 +59,50 @@ export function CustomerPaymentFields({ initial = null, onSave, onCancel, saving
     paidOn: initial?.paidOn || todayIso(),
     mode: initial?.mode || PAYMENT_MODES[0],
     referenceNo: initial?.referenceNo || '',
+    status: initial?.status && PAYMENT_STATUSES.includes(initial.status) ? initial.status : 'Received',
     note: initial?.note || '',
   }))
+  const [target, setTarget] = useState(() => resolveTarget(properties, initial?.propertyId ? initial : defaultTarget || NO_PLOT))
+  const [docIds, setDocIds] = useState([])
+  const [channels, setChannels] = useState([])
   const [err, setErr] = useState('')
   const set = (k) => (e) => setF((x) => ({ ...x, [k]: e.target.value }))
+  const changeTarget = (next) => {
+    // A different plot has different documents
+    if (next.plotUid !== target.plotUid || next.propertyId !== target.propertyId) {
+      setDocIds([])
+      setChannels([])
+    }
+    setTarget(next)
+  }
+  const editing = Boolean(initial?.id)
+  const canShare = allowDocuments && !editing && hasPlot(target)
+  const sharing = canShare && docIds.length > 0 && channels.length > 0
 
   const handleSave = () => {
     setErr('')
     const amt = Number(String(f.amount || '').replace(/,/g, '').trim())
+    if (!hasPlot(target)) return setErr('Select the project and the plot this payment is for.')
     if (!Number.isFinite(amt) || amt <= 0) return setErr('Enter a valid payment amount.')
     if (!f.paidOn) return setErr('Select a payment date.')
-    onSave({
-      ...(initial?.id ? { id: initial.id } : {}),
-      paymentFor: f.paymentFor || 'Payment',
-      amount: Math.round(amt * 100) / 100,
-      paidOn: f.paidOn,
-      mode: f.mode || 'UPI',
-      referenceNo: f.referenceNo.trim(),
-      note: f.note.trim(),
-    })
+    onSave(
+      {
+        ...(initial?.id ? { id: initial.id } : {}),
+        paymentFor: f.paymentFor || 'Payment',
+        amount: Math.round(amt * 100) / 100,
+        paidOn: f.paidOn,
+        mode: f.mode || 'UPI',
+        referenceNo: f.referenceNo.trim(),
+        status: f.status,
+        note: f.note.trim(),
+        propertyId: target.propertyId,
+        plotUid: target.plotUid,
+        plotNo: target.plotNo,
+        phase: target.phase,
+        ...(canShare && docIds.length ? { documentIds: docIds } : {}),
+      },
+      sharing ? { channels, documentIds: docIds } : null,
+    )
   }
 
   return (
@@ -82,6 +113,9 @@ export function CustomerPaymentFields({ initial = null, onSave, onCancel, saving
           <span>{err}</span>
         </div>
       )}
+      <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Project &amp; plot</p>
+      <ProjectPlotPicker properties={properties} value={target} onChange={changeTarget} />
+      <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 pt-1">Payment</p>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <div>
           <label htmlFor="cp-for" className={labelCls}>Payment type</label>
@@ -107,22 +141,36 @@ export function CustomerPaymentFields({ initial = null, onSave, onCancel, saving
             ))}
           </select>
         </div>
-        <div className="sm:col-span-2">
+        <div>
           <label htmlFor="cp-ref" className={labelCls}>Transaction / Reference number</label>
           <input id="cp-ref" className={inputCls} value={f.referenceNo} onChange={set('referenceNo')} placeholder="UTR, cheque no., receipt ID…" maxLength={80} />
+        </div>
+        <div>
+          <label htmlFor="cp-status" className={labelCls}>Status</label>
+          <select id="cp-status" className={inputCls} value={f.status} onChange={set('status')}>
+            {PAYMENT_STATUSES.map((o) => (
+              <option key={o} value={o}>{o}</option>
+            ))}
+          </select>
         </div>
         <div className="sm:col-span-2">
           <label htmlFor="cp-note" className={labelCls}>Notes</label>
           <input id="cp-note" className={inputCls} value={f.note} onChange={set('note')} placeholder="Optional note about this payment" maxLength={300} />
         </div>
       </div>
+      {canShare && (
+        <div className="space-y-2 pt-1">
+          <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Plot documents (optional)</p>
+          <PaymentDocumentSection plotRef={target} recipient={recipient} docIds={docIds} onDocIds={setDocIds} channels={channels} onChannels={setChannels} />
+        </div>
+      )}
       <div className="flex justify-end gap-2 pt-1">
         <button type="button" onClick={onCancel} className="px-3.5 py-2 border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 font-semibold rounded-xl text-xs">
           Cancel
         </button>
         <button type="button" disabled={saving} onClick={handleSave} className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#0F3D2E] hover:bg-[#16533D] text-white font-bold rounded-xl text-xs disabled:opacity-50">
           {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
-          {submitLabel || (initial?.id ? 'Update payment' : 'Add payment')}
+          {submitLabel || (editing ? 'Update payment' : sharing ? 'Add payment & send' : 'Add payment')}
         </button>
       </div>
     </div>
@@ -133,7 +181,7 @@ export function CustomerPaymentFields({ initial = null, onSave, onCancel, saving
  * Add / edit customer details, broker assignment, and payment records.
  * onSubmit(values) should throw an Error (with optional .existingId) when the server refuses.
  */
-export function CustomerDetailsForm({ initial = {}, isNew = !initial?.id, submitLabel = 'Save customer', onSubmit, onCancel, onOpenExisting }) {
+export function CustomerDetailsForm({ initial = {}, isNew = !initial?.id, submitLabel = 'Save customer', onSubmit, onCancel, onOpenExisting, properties = [] }) {
   const [values, setValues] = useState({
     name: initial.name || '',
     phone: initial.phone || '',
@@ -434,6 +482,7 @@ export function CustomerDetailsForm({ initial = {}, isNew = !initial?.id, submit
 
         {isNew && editingPayment && (
           <CustomerPaymentFields
+            properties={properties}
             initial={editingPayment === 'new' ? null : editingPayment}
             onCancel={() => setEditingPayment(null)}
             onSave={handleSaveQueuedPayment}
@@ -449,7 +498,7 @@ export function CustomerDetailsForm({ initial = {}, isNew = !initial?.id, submit
                     {p.paymentFor} · <span className="text-emerald-700">{formatRupees(p.amount)}</span>
                   </p>
                   <p className="text-[11px] text-slate-500">
-                    {[fmtDate(p.paidOn), p.mode, p.referenceNo && `Ref: ${p.referenceNo}`].filter(Boolean).join(' · ')}
+                    {[p.plotNo && `Plot ${p.plotNo}`, properties.find((x) => x.id === p.propertyId)?.name, fmtDate(p.paidOn), p.mode, p.referenceNo && `Ref: ${p.referenceNo}`, p.status && p.status !== 'Received' && p.status].filter(Boolean).join(' · ')}
                   </p>
                   {p.note && <p className="text-[11px] text-slate-600 mt-0.5">{p.note}</p>}
                 </div>

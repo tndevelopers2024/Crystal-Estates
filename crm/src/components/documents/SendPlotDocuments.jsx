@@ -91,7 +91,7 @@ export default function SendPlotDocuments({ properties = [], onShowToast }) {
     const results = await sender.send({
       documentIds: chosenDocs.map((d) => d.id),
       channels,
-      recipient: recipient.type === 'lead' ? { type: 'lead', leadId: recipient.leadId } : { type: 'booking' },
+      recipient: recipient.type === 'lead' ? { type: 'lead', leadId: recipient.leadId } : recipient.type === 'customer' ? { type: 'customer', customerId: recipient.customerId } : { type: 'booking' },
       ...plotRef,
       note: note.trim(),
       idempotencyKey: sendKey,

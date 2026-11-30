@@ -1,6 +1,9 @@
 import { Router } from 'express'
 import crypto from 'crypto'
 import { getDb } from '../config/db.js'
+import { resolvePlotLink } from '../lib/paymentLinks.js'
+import { findCustomerForLead, logCustomerActivity, safely } from '../lib/customers.js'
+import { sharedPathOf } from './plotDocuments.js'
 
 /**
  * Customer documents: payment receipts, booking confirmations, payment
@@ -266,6 +269,7 @@ function sanitizeInput(body = {}) {
     plotNo: norm(body.plotNo) || null,
     phase: norm(body.phase) || null,
     paymentId: norm(body.paymentId) || null,
+    plotDocumentId: norm(body.plotDocumentId) || null,
     type: norm(body.type).slice(0, 80) || 'Other document',
     title: norm(body.title).slice(0, 140),
     message: norm(body.message).slice(0, 2000),
@@ -276,11 +280,29 @@ function sanitizeInput(body = {}) {
   }
 }
 
+/**
+ * A file uploaded as a plot document is shared from there, so it stays with the plot
+ * and can be sent again later. Returns an error text when it is not this plot's file.
+ */
+async function attachPlotDocument(db, input, link) {
+  if (!input.plotDocumentId) return null
+  const pd = await db.collection('plot_documents').findOne({ id: input.plotDocumentId })
+  const sameProject = pd && pd.propertyId === link.propertyId
+  const samePlot = pd && ((link.plotUid && pd.plotUid === link.plotUid) || String(pd.plotNo) === String(link.plotNo))
+  if (!pd || !sameProject || !samePlot) return 'That file does not belong to the selected plot.'
+  input.file = { url: sharedPathOf(pd), name: pd.name, size: `${Math.max(1, Math.round((pd.size || 0) / 1024))} KB`, plotDocumentId: pd.id }
+  return null
+}
+
 /** POST /api/documents/render — HTML preview of a draft (nothing saved) */
 router.post('/render', async (req, res) => {
   try {
     const input = sanitizeInput(req.body)
     const db = await getDb()
+    if (input.plotDocumentId) {
+      const where = await resolvePlotLink(db, input)
+      if (!where.error) await attachPlotDocument(db, input, where.link)
+    }
     const snapshot = await buildSnapshot(db, input)
     const html = renderDocumentHtml({ ...input, snapshot, title: input.title || input.type })
     return res.json({ success: true, html, snapshot })
@@ -313,6 +335,68 @@ router.get('/', async (req, res) => {
   }
 })
 
+/** The customer's own timeline shows each document made or sent for them, with its plot. */
+async function logToCustomer(db, doc, title, channel) {
+  await safely(async () => {
+    const lead = doc.snapshot?.customer?.leadId ? await db.collection('leads').findOne({ id: doc.snapshot.customer.leadId }, { projection: { _id: 0 } }) : null
+    const customer = lead ? await findCustomerForLead(db, lead) : null
+    if (!customer) return
+    await logCustomerActivity(
+      db,
+      customer.id,
+      {
+        type: channel === 'WhatsApp' ? 'whatsapp' : channel === 'Email' ? 'email' : 'document',
+        title,
+        details: [doc.snapshot?.project?.name, doc.snapshot?.plot?.plotNo && `Plot ${doc.snapshot.plot.plotNo}`].filter(Boolean).join(' · '),
+        leadId: lead.id,
+        propertyId: doc.propertyId,
+        property: doc.snapshot?.project?.name,
+        source: 'auto',
+      },
+      doc.createdBy,
+    )
+  })
+}
+
+/**
+ * POST /api/documents/:id/shared  { channel: 'WhatsApp' | 'Email' | 'Link' }
+ * Records that the document was handed to the customer, in the plot's history and the customer's timeline.
+ */
+router.post('/:id/shared', async (req, res) => {
+  try {
+    const db = await getDb()
+    const doc = await db.collection(COLLECTION).findOne({ id: req.params.id }, { projection: { _id: 0 } })
+    if (!doc) return res.status(404).json({ success: false, error: 'Document not found' })
+    const channel = ['WhatsApp', 'Email', 'Link'].includes(req.body?.channel) ? req.body.channel : 'Link'
+    const actor = { name: norm(req.user?.name).slice(0, 120) || 'CRM user', email: norm(req.user?.email).slice(0, 160) }
+    const customer = doc.snapshot?.customer?.name || 'customer'
+    if (doc.snapshot?.project && doc.snapshot?.plot) {
+      await db.collection('plot_activity').insertOne({
+        id: `pa-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+        propertyId: doc.snapshot.project.id,
+        propertyName: doc.snapshot.project.name,
+        phase: doc.snapshot.plot.phase || null,
+        plotUid: doc.snapshot.plot.uid || null,
+        plotNo: doc.snapshot.plot.plotNo,
+        type: 'document',
+        title: `${doc.title} shared with ${customer} ${channel === 'Link' ? 'as a link' : `on ${channel}`}`,
+        note: [doc.number, doc.snapshot.customer?.phone].filter(Boolean).join(' · '),
+        documentId: doc.id,
+        leadId: doc.snapshot.customer?.leadId || null,
+        customerName: customer,
+        changes: [],
+        actor,
+        createdAt: new Date(),
+      })
+    }
+    await logToCustomer(db, { ...doc, createdBy: actor }, `${doc.title} (${doc.number}) shared ${channel === 'Link' ? 'as a link' : `on ${channel}`}`, channel)
+    await db.collection(COLLECTION).updateOne({ id: doc.id }, { $push: { shares: { channel, at: new Date(), by: actor } } })
+    return res.json({ success: true })
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message })
+  }
+})
+
 /** POST /api/documents — save a document (snapshot taken now) and get its share link */
 router.post('/', async (req, res) => {
   try {
@@ -321,6 +405,13 @@ router.post('/', async (req, res) => {
       return res.status(400).json({ success: false, error: 'Select a customer' })
     }
     const db = await getDb()
+    const where = await resolvePlotLink(db, input)
+    if (where.error) return res.status(400).json({ success: false, error: where.error.replace('this payment is for', 'this document is for') })
+    Object.assign(input, { propertyId: where.link.propertyId, plotUid: where.link.plotUid, plotNo: where.link.plotNo, phase: where.link.phase })
+
+    const fileProblem = await attachPlotDocument(db, input, where.link)
+    if (fileProblem) return res.status(400).json({ success: false, error: fileProblem })
+    if (input.file && !input.plotDocumentId) return res.status(400).json({ success: false, error: 'Upload the file to the plot so it is saved with its documents.' })
     const snapshot = await buildSnapshot(db, input)
     if (TEMPLATE_KIND(input.type) === 'receipt' && !snapshot.payment) {
       return res.status(400).json({ success: false, error: 'This customer has no payment to issue a receipt for' })
@@ -352,14 +443,18 @@ router.post('/', async (req, res) => {
         plotUid: snapshot.plot.uid || null,
         plotNo: snapshot.plot.plotNo,
         type: 'document',
-        title: `${doc.title} shared with ${snapshot.customer.name || 'customer'}`,
-        note: [doc.number, input.channels.length ? `via ${input.channels.join(', ')}` : ''].filter(Boolean).join(' · '),
+        title: `${doc.title} prepared for ${snapshot.customer.name || 'customer'}`,
+        note: [doc.number, doc.type, input.file?.name, input.channels.length ? `via ${input.channels.join(', ')}` : ''].filter(Boolean).join(' · '),
         documentId: doc.id,
+        plotDocumentId: input.plotDocumentId || null,
+        leadId: snapshot.customer.leadId || null,
+        customerName: snapshot.customer.name || '',
         changes: [],
         actor: doc.createdBy || { name: 'CRM user', email: '' },
         createdAt: new Date(),
       })
     }
+    await logToCustomer(db, doc, `${doc.title} (${doc.number}) created`)
 
     const { _id, ...clean } = doc
     return res.status(201).json({ success: true, document: clean })

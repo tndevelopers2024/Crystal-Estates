@@ -14,14 +14,14 @@ import {
   AlertCircle,
   Wallet,
   Pencil,
-  Download,
   FileSpreadsheet,
   ExternalLink,
   CheckCircle2,
   Clock,
 } from 'lucide-react'
 import { fetchAllPayments, recordLeadPayment, deletePayment } from '../../lib/api'
-import { exportPaymentReportExcel } from '../../lib/reportsApi'
+import { exportPaymentReportExcel, fetchPaymentDetail } from '../../lib/reportsApi'
+import { Badge } from '../common/PageKit'
 import { useOptions } from '../../hooks/useOptions'
 import { useAuth } from '../../context/AuthContext'
 import { useDialog } from '../../context/DialogContext'
@@ -33,7 +33,6 @@ import SidePanel from '../common/SidePanel'
 import { formatRupees, parseRupees } from '../../lib/plotUtils'
 import { PaymentDocumentSection, ShareResults, useDocumentSender } from '../documents/PlotDocumentSharing'
 import { EditPaymentModal, PaymentStatusBadge, PAYMENT_STATUSES } from '../leads/LeadMoney'
-import { downloadCsv } from '../../lib/analytics'
 import { newRequestKey } from '../../lib/plotDocumentsApi'
 
 const inputCls =
@@ -87,6 +86,7 @@ function RecordPaymentForm({ leads, properties, onSaved, onCancel, actor }) {
     setError(null)
     const amount = parseRupees(form.amount)
     if (!target.leadId) return setError('Select a customer.')
+    if (!target.propertyId || !target.plotNo) return setError('Select the project and the plot this payment is for.')
     if (!amount || amount <= 0) return setError('Enter a valid amount.')
     if (!form.paymentFor) return setError('Choose what the payment is for.')
     setSaving(true)
@@ -149,7 +149,7 @@ function RecordPaymentForm({ leads, properties, onSaved, onCancel, actor }) {
 
         <section className="space-y-4">
           <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wider">Customer &amp; plot</h3>
-          <CustomerPlotPicker leads={leads} properties={properties} value={target} onChange={setTarget} plotLabel="Plot (optional)" />
+          <CustomerPlotPicker leads={leads} properties={properties} value={target} onChange={setTarget} requirePlot />
         </section>
 
         {target.propertyId && (
@@ -258,6 +258,9 @@ export default function PaymentsPage({ leads = [], properties = [], onShowToast,
   const [formOpen, setFormOpen] = useState(false)
   const [historyLeadId, setHistoryLeadId] = useState(null)
   const [justSaved, setJustSaved] = useState(null)
+  // Records ticked for export. They stay ticked while filters change.
+  const [picked, setPicked] = useState(() => new Set())
+  const [detail, setDetail] = useState({ id: null, loading: false, error: null, data: null })
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -275,6 +278,18 @@ export default function PaymentsPage({ leads = [], properties = [], onShowToast,
   useEffect(() => {
     load()
   }, [load])
+
+  useEffect(() => {
+    if (!selectedPayment) return undefined
+    let active = true
+    setDetail({ id: selectedPayment.id, loading: true, error: null, data: null })
+    fetchPaymentDetail(selectedPayment.id)
+      .then((data) => active && setDetail({ id: selectedPayment.id, loading: false, error: null, data }))
+      .catch((err) => active && setDetail({ id: selectedPayment.id, loading: false, error: err.message, data: null }))
+    return () => {
+      active = false
+    }
+  }, [selectedPayment])
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -361,6 +376,36 @@ export default function PaymentsPage({ leads = [], properties = [], onShowToast,
       customers: new Set(filtered.map((p) => p.customerId || p.leadId || p.leadName).filter(Boolean)).size,
     }
   }, [filtered])
+
+  const togglePick = (id) =>
+    setPicked((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  const allShownPicked = filtered.length > 0 && filtered.every((p) => picked.has(p.id))
+  const someShownPicked = filtered.some((p) => picked.has(p.id))
+  const togglePickAll = () =>
+    setPicked((prev) => {
+      const next = new Set(prev)
+      if (allShownPicked) filtered.forEach((p) => next.delete(p.id))
+      else filtered.forEach((p) => next.add(p.id))
+      return next
+    })
+  const pickedTotal = useMemo(() => payments.filter((p) => picked.has(p.id)).reduce((s, p) => s + (Number(p.amount) || 0), 0), [payments, picked])
+
+  const exportPicked = async () => {
+    setExporting('picked')
+    try {
+      const filename = await exportPaymentReportExcel('all-payments', { scope: 'all', filters: { ids: [...picked].join(',') } })
+      onShowToast?.(`Downloaded ${filename}`, 'success')
+    } catch (err) {
+      onShowToast?.(err.message, 'error')
+    } finally {
+      setExporting('')
+    }
+  }
 
   const runExcelExport = async (scope) => {
     setExporting(scope)
@@ -537,6 +582,30 @@ export default function PaymentsPage({ leads = [], properties = [], onShowToast,
             </button>
           </div>
 
+          <div className="flex gap-1.5 overflow-x-auto no-scrollbar pb-0.5" role="group" aria-label="Payment kind">
+            {[
+              ['', 'All payments'],
+              ['Customer', 'Customer'],
+              ['Plot', 'Plot'],
+              ['Lead / Customer', 'Lead'],
+              ['Broker Commission', 'Broker commission'],
+              ['Land Management', 'Land'],
+              ['Land Commission', 'Land commission'],
+            ]
+              .filter(([id]) => !id || typeOptions.includes(id))
+              .map(([id, label]) => (
+                <button
+                  key={id || 'all'}
+                  type="button"
+                  onClick={() => setTypeFilter(id)}
+                  className={`shrink-0 px-3 py-1.5 rounded-full text-xs font-bold border transition ${typeFilter === id ? 'bg-[#0F3D2E] border-[#0F3D2E] text-white' : 'bg-white border-slate-200 text-slate-600 hover:border-slate-400'}`}
+                >
+                  {label}
+                  <span className="ml-1.5 opacity-70">{id ? payments.filter((p) => p.sourceModule === id).length : payments.length}</span>
+                </button>
+              ))}
+          </div>
+
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-2">
             <SearchSelect value={customerFilter} onChange={setCustomerFilter} options={customerOptions} placeholder="All customers" clearable />
             <SearchSelect value={brokerFilter} onChange={setBrokerFilter} options={[{ value: '__none', label: 'Direct (No broker)' }, ...brokerOptions.map((b) => ({ value: b, label: b }))]} placeholder="All brokers" clearable />
@@ -584,6 +653,9 @@ export default function PaymentsPage({ leads = [], properties = [], onShowToast,
               <table className="w-full text-sm">
                 <thead className="bg-slate-50 text-[11px] uppercase tracking-wider text-slate-500">
                   <tr>
+                    <th className="pl-4 pr-1 py-3 w-10">
+                      <input type="checkbox" checked={allShownPicked} ref={(el) => el && (el.indeterminate = someShownPicked && !allShownPicked)} onChange={togglePickAll} aria-label="Select all payments shown" className="w-4 h-4 rounded accent-[#0F3D2E] cursor-pointer" />
+                    </th>
                     <th className="text-left font-semibold px-4 py-3">Date</th>
                     <th className="text-left font-semibold px-4 py-3">Customer</th>
                     <th className="text-left font-semibold px-4 py-3">Project / plot</th>
@@ -597,7 +669,10 @@ export default function PaymentsPage({ leads = [], properties = [], onShowToast,
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {filtered.map((p) => (
-                    <tr key={p.id} onClick={() => setSelectedPayment(p)} className="hover:bg-slate-50/70 cursor-pointer">
+                    <tr key={p.id} onClick={() => setSelectedPayment(p)} className={`hover:bg-slate-50/70 cursor-pointer ${picked.has(p.id) ? 'bg-emerald-50/50' : ''}`}>
+                      <td className="pl-4 pr-1 py-3" onClick={(e) => e.stopPropagation()}>
+                        <input type="checkbox" checked={picked.has(p.id)} onChange={() => togglePick(p.id)} aria-label={`Select payment of ${formatRupees(p.amount)} from ${p.leadName}`} className="w-4 h-4 rounded accent-[#0F3D2E] cursor-pointer" />
+                      </td>
                       <td className="px-4 py-3 text-slate-600 whitespace-nowrap">
                         {fmtDate(paymentDate(p))}
                         {p.sourceModule && (
@@ -661,7 +736,10 @@ export default function PaymentsPage({ leads = [], properties = [], onShowToast,
             {/* Cards on phones */}
             <ul className="md:hidden divide-y divide-slate-100">
               {filtered.map((p) => (
-                <li key={p.id} className="p-4">
+                <li key={p.id} className={`p-4 ${picked.has(p.id) ? 'bg-emerald-50/50' : ''}`}>
+                  <div className="flex items-start gap-3">
+                    <input type="checkbox" checked={picked.has(p.id)} onChange={() => togglePick(p.id)} aria-label={`Select payment of ${formatRupees(p.amount)} from ${p.leadName}`} className="w-5 h-5 mt-0.5 rounded accent-[#0F3D2E] shrink-0" />
+                    <div className="flex-1 min-w-0">
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
                       <button type="button" onClick={() => setHistoryLeadId(p.leadId)} className="text-sm font-bold text-slate-900 truncate">
@@ -682,7 +760,10 @@ export default function PaymentsPage({ leads = [], properties = [], onShowToast,
                       {p.balance > 0 && <p className="text-[11px] text-rose-700 mt-0.5">{formatRupees(p.balance)} pending</p>}
                     </div>
                   </div>
-                  <div className="mt-2 flex gap-2">
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    <button type="button" onClick={() => setSelectedPayment(p)} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 text-slate-700 text-xs font-bold">
+                      <ExternalLink className="w-3.5 h-3.5" /> Details
+                    </button>
                     <button type="button" onClick={() => setEditing(p)} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 text-slate-700 text-xs font-bold">
                       <Pencil className="w-3.5 h-3.5" /> Edit
                     </button>
@@ -693,6 +774,8 @@ export default function PaymentsPage({ leads = [], properties = [], onShowToast,
                       <Trash2 className="w-3.5 h-3.5" /> Delete
                     </button>
                   </div>
+                    </div>
+                  </div>
                 </li>
               ))}
             </ul>
@@ -700,7 +783,22 @@ export default function PaymentsPage({ leads = [], properties = [], onShowToast,
         )}
       </div>
 
-      {editing && <EditPaymentModal payment={editing} onClose={() => setEditing(null)} onSaved={() => { onShowToast?.('Payment updated', 'success'); load() }} />}
+      {picked.size > 0 && (
+        <div role="region" aria-label="Selected payments" className="fixed z-30 bottom-4 left-4 right-4 sm:left-auto sm:right-6 sm:w-auto flex items-center gap-2 sm:gap-3 bg-[#0F3D2E] text-white rounded-2xl shadow-xl px-3 sm:px-4 py-2.5">
+          <span className="text-sm font-bold pl-1 leading-tight">
+            {picked.size} selected
+            <span className="block text-[11px] font-medium text-white/70">{formatRupees(pickedTotal)}</span>
+          </span>
+          <button type="button" onClick={exportPicked} disabled={exporting === 'picked'} className="ml-auto inline-flex items-center gap-1.5 px-3.5 py-2 bg-white text-[#0F3D2E] text-sm font-bold rounded-xl hover:bg-emerald-50 disabled:opacity-60">
+            {exporting === 'picked' ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileSpreadsheet className="w-4 h-4" />} Export to Excel
+          </button>
+          <button type="button" onClick={() => setPicked(new Set())} className="p-2 rounded-xl hover:bg-white/10" aria-label="Clear selection" title="Clear selection">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {editing && <EditPaymentModal payment={editing} properties={properties} onClose={() => setEditing(null)} onSaved={() => { onShowToast?.('Payment updated', 'success'); load() }} />}
 
       <SidePanel open={formOpen} onClose={() => setFormOpen(false)} title="Record payment" subtitle="Log a booking, token or milestone payment" icon={IndianRupee}>
         {formOpen && <RecordPaymentForm leads={leads} properties={properties} onSaved={handleSaved} onCancel={() => setFormOpen(false)} actor={actor} />}
@@ -786,6 +884,64 @@ export default function PaymentsPage({ leads = [], properties = [], onShowToast,
               )}
             </dl>
 
+            <div className="space-y-4 pt-4 border-t border-slate-100">
+              {detail.loading && <p className="text-xs text-slate-500 flex items-center gap-2"><Loader2 className="w-3.5 h-3.5 animate-spin" /> Loading history…</p>}
+              {detail.error && <p className="text-xs text-rose-600">{detail.error}</p>}
+              {detail.data && detail.id === selectedPayment.id && (
+                <>
+                  {(detail.data.sameDeal.length > 0 || detail.data.otherPayments.length > 0 || detail.data.commission.length > 0) && (
+                    <section>
+                      <p className="text-xs font-bold text-slate-800 uppercase tracking-wider mb-2">Related payments</p>
+                      <ul className="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white text-xs">
+                        {[
+                          ...detail.data.sameDeal.map((x) => ({ ...x, tag: 'Same plot' })),
+                          ...detail.data.otherPayments.map((x) => ({ ...x, tag: 'Same customer' })),
+                          ...detail.data.commission.map((x) => ({ ...x, tag: 'Broker commission' })),
+                        ].map((x) => (
+                          <li key={`${x.tag}-${x.id}`}>
+                            <button type="button" onClick={() => setSelectedPayment(x)} className="w-full px-3 py-2.5 flex items-center justify-between gap-3 text-left hover:bg-slate-50">
+                              <span className="min-w-0">
+                                <span className="block font-semibold text-slate-800 truncate">{x.paymentFor} · {formatRupees(x.amount)}</span>
+                                <span className="block text-slate-500 truncate">{[fmtDate(paymentDate(x)), x.mode, x.plotNo && `Plot ${x.plotNo}`].filter(Boolean).join(' · ')}</span>
+                              </span>
+                              <span className="flex flex-col items-end gap-1 shrink-0">
+                                <Badge tone="slate">{x.tag}</Badge>
+                                <PaymentStatusBadge status={x.status} />
+                              </span>
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    </section>
+                  )}
+                  <section>
+                    <p className="text-xs font-bold text-slate-800 uppercase tracking-wider mb-2">Activity &amp; history ({detail.data.history.length})</p>
+                    {detail.data.history.length === 0 ? (
+                      <p className="text-xs text-slate-400">No history recorded for this payment.</p>
+                    ) : (
+                      <ol className="relative border-l-2 border-slate-100 ml-2 space-y-4">
+                        {detail.data.history.map((h) => (
+                          <li key={h.key} className="ml-4">
+                            <span className="absolute -left-[7px] mt-1 w-3 h-3 rounded-full bg-[#0F3D2E] ring-4 ring-white" />
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <Badge tone="slate">{h.source}</Badge>
+                              <p className="text-sm font-semibold text-slate-900">{h.title}</p>
+                            </div>
+                            {h.details && <p className="text-xs text-slate-600 mt-0.5 whitespace-pre-line">{h.details}</p>}
+                            <p className="text-[11px] text-slate-400 mt-0.5">
+                              {h.when ? new Date(h.when).toLocaleString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : ''}
+                              {h.by ? ` · ${h.by}` : ''}
+                              {h.broker ? ` · Broker: ${h.broker}` : ''}
+                            </p>
+                          </li>
+                        ))}
+                      </ol>
+                    )}
+                  </section>
+                </>
+              )}
+            </div>
+
             <div className="pt-4 border-t border-slate-100 flex flex-wrap gap-2">
               {selectedPayment.customerId && (
                 <button
@@ -804,11 +960,11 @@ export default function PaymentsPage({ leads = [], properties = [], onShowToast,
                   type="button"
                   onClick={() => {
                     setSelectedPayment(null)
-                    navigate(`/properties/${encodeURIComponent(selectedPayment.propertyId)}/plots`)
+                    navigate(`/properties/${encodeURIComponent(selectedPayment.propertyId)}/plots${selectedPayment.plotNo ? `?${selectedPayment.plotUid ? `plot=${encodeURIComponent(selectedPayment.plotUid)}&` : ''}plotNo=${encodeURIComponent(selectedPayment.plotNo)}${selectedPayment.phase ? `&phase=${encodeURIComponent(selectedPayment.phase)}` : ''}` : ''}`)
                   }}
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 hover:bg-slate-50"
                 >
-                  <ExternalLink className="w-3.5 h-3.5" /> Open Property
+                  <ExternalLink className="w-3.5 h-3.5" /> {selectedPayment.plotNo ? `Open Plot ${selectedPayment.plotNo}` : "Open Property"}
                 </button>
               )}
               {selectedPayment.brokerId && (
@@ -823,6 +979,19 @@ export default function PaymentsPage({ leads = [], properties = [], onShowToast,
                   <ExternalLink className="w-3.5 h-3.5" /> Open Brokers
                 </button>
               )}
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    onShowToast?.(`Downloaded ${await exportPaymentReportExcel('all-payments', { scope: 'all', filters: { ids: selectedPayment.id } })}`, 'success')
+                  } catch (err) {
+                    onShowToast?.(err.message, 'error')
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 hover:bg-slate-50"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" /> Export this payment
+              </button>
               {selectedPayment.editKind === 'core' && (
                 <button
                   type="button"

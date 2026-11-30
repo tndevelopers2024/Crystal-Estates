@@ -12,7 +12,8 @@
     "migrate:passwords": "node scripts/migrate_plaintext_passwords.mjs",
     "test": "node --test test-unit/customers.test.js test-unit/passwordReset.test.js",
     "test:land": "node --experimental-test-module-mocks --test test-unit/land.test.js",
-    "test:brokers": "node --experimental-test-module-mocks --test test-unit/brokers.test.js"
+    "test:brokers": "node --experimental-test-module-mocks --test test-unit/brokers.test.js",
+    "test:links": "node --experimental-test-module-mocks --test test-unit/links.test.js"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",

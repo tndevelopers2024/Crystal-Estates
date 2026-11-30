@@ -614,7 +614,7 @@ export default function App() {
           />
 
           {/* Customer management */}
-          <Route path="/customers" element={<CustomersPage onShowToast={showToast} />} />
+          <Route path="/customers" element={<CustomersPage properties={properties} onShowToast={showToast} />} />
           <Route path="/customers/:id" element={<CustomerProfilePage properties={properties} onShowToast={showToast} />} />
 
           {/* Standalone Modules (Visits, Payments, etc.) */}

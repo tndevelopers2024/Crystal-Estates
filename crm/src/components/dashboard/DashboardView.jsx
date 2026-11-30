@@ -11,8 +11,8 @@ import {
   Plus,
   CalendarPlus,
   Phone,
-  MessageCircle,
 } from 'lucide-react'
+import WhatsAppIcon from '../common/WhatsAppIcon'
 import { useAuth } from '../../context/AuthContext'
 import { usePayments } from '../../hooks/usePayments'
 import { Card, StatCard, EmptyState, LoadingBlock, ErrorBlock, BarList, Badge, btnGhost, btnPrimary } from '../common/PageKit'
@@ -130,7 +130,7 @@ export default function DashboardView({ properties = [], leads = [], visits = []
               {stats.followUps.slice(0, 6).map((f) => (
                 <li key={`${f.leadId}-${f.id}`} className="px-5 py-3 flex items-center gap-3">
                   <span className="w-8 h-8 rounded-full bg-amber-50 text-amber-700 grid place-items-center shrink-0">
-                    {/whatsapp/i.test(f.type) ? <MessageCircle className="w-4 h-4" /> : <Phone className="w-4 h-4" />}
+                    {/whatsapp/i.test(f.type) ? <WhatsAppIcon className="w-4 h-4" /> : <Phone className="w-4 h-4" />}
                   </span>
                   <div className="min-w-0 flex-1">
                     <p className="text-xs font-bold text-slate-800 truncate">{f.leadName}</p>

@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react'
-import { X, ChevronDown, Check, MessageCircle, Mail } from 'lucide-react'
+import { X, ChevronDown, Check, Mail } from 'lucide-react'
+import WhatsAppIcon from '../common/WhatsAppIcon'
 import SearchSelect from '../common/SearchSelect'
 import { guessFromLead } from '../common/CustomerPlotPicker'
 import { useOptions } from '../../hooks/useOptions'
@@ -116,6 +117,10 @@ function RecordPaymentForm({ lead, properties = [], onClose, onSavePayment }) {
     }
     if (!paymentFor) {
       setErrorMessage('Choose what the payment is for.')
+      return
+    }
+    if (!target.propertyId || !target.plotNo) {
+      setErrorMessage('Select the project and the plot this payment is for.')
       return
     }
 
@@ -241,7 +246,7 @@ function RecordPaymentForm({ lead, properties = [], onClose, onSavePayment }) {
                   rel="noreferrer"
                   className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#16A34A] hover:bg-[#15803D] text-white font-bold rounded-xl text-xs transition no-underline"
                 >
-                  <MessageCircle className="w-3.5 h-3.5" /> Send receipt on WhatsApp
+                  <WhatsAppIcon className="w-3.5 h-3.5" /> Send receipt on WhatsApp
                 </a>
               )}
               {saved.email && (
@@ -299,22 +304,22 @@ function RecordPaymentForm({ lead, properties = [], onClose, onSavePayment }) {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <SearchSelect
               label="Project"
+              required
               value={target.propertyId}
               onChange={setProject}
               options={projectOptions}
               placeholder={projectOptions.length ? 'Select project' : 'No listed projects'}
               emptyText="No matching projects"
-              clearable
             />
             <SearchSelect
-              label="Plot (optional)"
+              label="Plot"
+              required
               value={target.plotUid}
               onChange={setPlot}
               options={plotOptions}
               placeholder={project ? 'Select plot' : 'Pick a project first'}
               disabled={!project}
               emptyText="This project has no plots yet"
-              clearable
             />
           </div>
 

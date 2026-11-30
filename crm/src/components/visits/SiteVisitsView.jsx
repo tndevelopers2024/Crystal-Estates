@@ -4,7 +4,6 @@ import {
   MapPin,
   User,
   Car,
-  MessageCircle,
   Calendar,
   Plus,
   ChevronDown,
@@ -13,6 +12,7 @@ import {
   XCircle,
   Pencil,
 } from 'lucide-react'
+import WhatsAppIcon from '../common/WhatsAppIcon'
 import ScheduleSiteVisitModal from './ScheduleSiteVisitModal'
 import LeadDrawer from '../leads/LeadDrawer'
 
@@ -247,7 +247,7 @@ export default function SiteVisitsView({
                 rel="noreferrer"
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#16A34A] hover:bg-[#15803D] text-white text-xs font-bold shadow-2xs transition no-underline"
               >
-                <MessageCircle className="w-3.5 h-3.5" />
+                <WhatsAppIcon className="w-3.5 h-3.5" />
                 <span>Send reminder</span>
               </a>
 

@@ -10,7 +10,6 @@ import {
   DollarSign,
   Upload,
   Send,
-  MessageCircle,
   Clock,
   Sparkles,
   Trash2,
@@ -20,6 +19,7 @@ import {
   XCircle,
   Plus,
 } from 'lucide-react'
+import WhatsAppIcon from '../common/WhatsAppIcon'
 import { Link } from 'react-router-dom'
 import ScheduleFollowUpModal from './ScheduleFollowUpModal'
 import RecordPaymentModal from './RecordPaymentModal'
@@ -28,6 +28,8 @@ import { useDialog } from '../../context/DialogContext'
 import { useAuth } from '../../context/AuthContext'
 import LeadPayments from './LeadMoney'
 import ReferralPanel from '../brokers/ReferralPanel'
+import SendLeadDocumentModal from './SendLeadDocumentModal'
+import { ShareHistory } from '../documents/PlotDocumentSharing'
 import { leadOwner } from '../../lib/brokersApi'
 
 const STAGE_OPTIONS = [
@@ -103,6 +105,8 @@ function LeadDrawerContent({
   const [visitModal, setVisitModal] = useState(null) // null | 'new' | visit
   const leadVisits = (visitsState?.visits || []).filter((v) => v.leadId === lead.id)
   const [isRecordPaymentModalOpen, setIsRecordPaymentModalOpen] = useState(false)
+  const [isSendDocumentOpen, setIsSendDocumentOpen] = useState(false)
+  const [docsTick, setDocsTick] = useState(0)
 
   // Derive initial follow-ups & activity timeline with graceful dynamic defaults
   const createdDateStr = lead.createdAt
@@ -279,15 +283,7 @@ function LeadDrawerContent({
   )}`
 
   // Custom Dialog Actions (Replacing browser alerts/confirms)
-  const handleSendDocument = async () => {
-    const contact = lead.email || lead.phone || lead.name
-    await alert({
-      title: 'Document Sharing',
-      message: `Document packet (sanctioned layout sketch, brochure & legal summary) initiated for ${contact}. A direct link has been generated.`,
-      confirmText: 'Done',
-      type: 'info',
-    })
-  }
+  const handleSendDocument = () => setIsSendDocumentOpen(true)
 
   const handleSendBrochure = async () => {
     const contact = lead.name || lead.email || 'customer'
@@ -458,7 +454,7 @@ function LeadDrawerContent({
               rel="noreferrer"
               className="py-2.5 px-2 bg-white hover:bg-emerald-50/50 border border-slate-200/90 rounded-2xl flex flex-col items-center justify-center gap-1.5 transition shadow-2xs group no-underline"
             >
-              <MessageCircle className="w-4 h-4 text-[#25D366] transition group-hover:scale-110" />
+              <WhatsAppIcon className="w-4 h-4 text-[#25D366] transition group-hover:scale-110" />
               <span className="text-[11px] font-bold text-[#16A34A]">WhatsApp</span>
             </a>
 
@@ -632,6 +628,7 @@ function LeadDrawerContent({
 
             {/* ── PAYMENTS SECTION ── */}
             <LeadPayments
+              properties={properties}
               lead={lead}
               canEdit={canEditMoney}
               onRecord={() => setIsRecordPaymentModalOpen(true)}
@@ -653,17 +650,13 @@ function LeadDrawerContent({
                 </span>
                 <button
                   type="button"
-                  onClick={handleSendBrochure}
+                  onClick={handleSendDocument}
                   className="text-xs font-bold text-[#0F3D2E] hover:text-[#16533D] transition"
                 >
                   + Send
                 </button>
               </div>
-              <div className="p-3 bg-slate-50/60 border border-slate-100 rounded-2xl text-center">
-                <p className="text-xs text-slate-400">
-                  No documents shared yet.
-                </p>
-              </div>
+              <ShareHistory filter={{ leadId: lead.id }} refreshKey={docsTick} title="Sent to this customer" compact />
             </div>
 
             {/* ── UPCOMING FOLLOW-UPS SECTION ── */}
@@ -809,6 +802,19 @@ function LeadDrawerContent({
       />
 
       {/* ── RECORD ADVANCE PAYMENT MODAL POPUP ── */}
+      {isSendDocumentOpen && (
+        <SendLeadDocumentModal
+          lead={lead}
+          properties={properties}
+          onClose={() => setIsSendDocumentOpen(false)}
+          onShowToast={onShowToast}
+          onShared={() => {
+            setDocsTick((n) => n + 1)
+            refreshLead()
+          }}
+        />
+      )}
+
       <RecordPaymentModal
         isOpen={isRecordPaymentModalOpen}
         lead={lead}

@@ -4,6 +4,7 @@ import { getDb } from '../config/db.js'
 import { sendMail, mailMode } from '../lib/mailer.js'
 import { whatsappConfig, sendWhatsAppDocuments, formatWhatsAppNumber } from '../lib/whatsapp.js'
 import { findPlotDocuments, readPlotDocumentFile, sharedPathOf, propertyIdsOf } from './plotDocuments.js'
+import { findCustomerForLead, logCustomerActivity, safely } from '../lib/customers.js'
 
 /**
  * Sending plot documents to a customer by WhatsApp and/or email.
@@ -71,9 +72,17 @@ async function plotRecipients(db, { propertyId, plotUid, plotNo, phase }) {
   if (plotNo) {
     const paid = await db
       .collection('payments')
-      .find({ propertyId: { $in: ids }, plotNo: norm(plotNo), ...(phase ? { phase: { $in: [phase, null] } } : {}) }, { projection: { _id: 0, leadId: 1 } })
+      .find({ propertyId: { $in: ids }, plotNo: norm(plotNo), ...(phase ? { phase: { $in: [phase, null] } } : {}) }, { projection: { _id: 0, leadId: 1, customerId: 1 } })
       .limit(20)
       .toArray()
+    const customerIds = [...new Set(paid.map((p) => p.customerId).filter(Boolean))]
+    if (customerIds.length) {
+      const customers = await db.collection('customers').find({ id: { $in: customerIds } }, { projection: { _id: 0, id: 1, name: 1, phone: 1, email: 1 } }).toArray()
+      for (const c of customers) {
+        if (out.some((r) => r.customerId === c.id)) continue
+        out.push({ key: `customer:${c.id}`, type: 'customer', customerId: c.id, name: c.name || '', phone: c.phone || '', email: c.email || '', source: 'Paid for this plot' })
+      }
+    }
     const leadIds = [...new Set(paid.map((p) => p.leadId).filter(Boolean))]
     if (leadIds.length) {
       const leads = await db.collection('leads').find({ id: { $in: leadIds } }, { projection: { _id: 0, id: 1, name: 1, phone: 1, email: 1 } }).toArray()
@@ -97,6 +106,10 @@ async function resolveRecipient(db, ref, plot) {
   if (ref?.type === 'lead' && ref.leadId) {
     const l = await db.collection('leads').findOne({ id: norm(ref.leadId) }, { projection: { _id: 0, id: 1, name: 1, phone: 1, email: 1 } })
     return l ? { type: 'lead', leadId: l.id, name: l.name || '', phone: l.phone || '', email: l.email || '' } : null
+  }
+  if (ref?.type === 'customer' && ref.customerId) {
+    const c = await db.collection('customers').findOne({ id: norm(ref.customerId) }, { projection: { _id: 0, id: 1, name: 1, phone: 1, email: 1 } })
+    return c ? { type: 'customer', customerId: c.id, name: c.name || '', phone: c.phone || '', email: c.email || '' } : null
   }
   if (ref?.type === 'booking') {
     const list = await plotRecipients(db, plot)
@@ -200,6 +213,68 @@ async function sendWhatsAppChannel({ recipient, plot, payment, docs, links, note
   return { delivery: 'document', providerMessageId: r.messageIds.join(','), to: r.number, attempts: r.attempts }
 }
 
+/**
+ * Record a share everywhere it belongs: the plot's history, the customer's timeline and the lead's activity.
+ * how: 'sent' (provider accepted it), 'link' (secure link handed over by hand) or 'failed'.
+ */
+async function recordShareActivity(db, { shareId, how, channel, docs, recipient, plot, payment, note, actor, to, error }) {
+  const labels = docs.map((d) => d.label).join(', ')
+  const via = channel === 'email' ? 'email' : channel === 'link' ? 'link' : 'WhatsApp'
+  const title =
+    how === 'failed'
+      ? `${labels} could not be sent to ${recipient.name || 'customer'} by ${via}`
+      : how === 'link'
+        ? `${labels} shared with ${recipient.name || 'customer'} ${channel === 'link' ? 'as a private link' : `as a ${via} link`}`
+        : `${labels} sent to ${recipient.name || 'customer'} by ${via}`
+  await db.collection('plot_activity').insertOne({
+    id: `pa-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+    propertyId: plot.propertyId,
+    propertyName: plot.propertyName,
+    phase: plot.phase,
+    plotUid: plot.plotUid,
+    plotNo: plot.plotNo,
+    type: 'document',
+    title,
+    note: [to, error, payment ? `With payment: ${payment.paymentFor} ${rupees(payment.amount)}` : '', note].filter(Boolean).join(' · '),
+    documentShareId: shareId,
+    documentIds: docs.map((d) => d.id),
+    paymentId: payment?.id || null,
+    leadId: recipient.leadId || null,
+    customerId: recipient.customerId || null,
+    customerName: recipient.name || '',
+    shareChannel: channel,
+    shareStatus: how,
+    changes: [],
+    actor,
+    createdAt: new Date(),
+  })
+  await safely(async () => {
+    const lead = recipient.leadId ? await db.collection('leads').findOne({ id: recipient.leadId }, { projection: { _id: 0 } }) : null
+    if (lead) {
+      await db.collection('leads').updateOne(
+        { id: lead.id },
+        { $push: { activity: { $each: [{ id: `act-${Date.now()}-doc`, text: `${title} (Plot ${plot.plotNo}, ${plot.propertyName})`, time: 'Just now', createdAt: new Date() }], $position: 0 } }, $set: { updatedAt: new Date() } },
+      )
+    }
+    const customer = recipient.customerId ? { id: recipient.customerId } : lead ? await findCustomerForLead(db, lead) : null
+    if (!customer) return
+    await logCustomerActivity(
+      db,
+      customer.id,
+      {
+        type: channel === 'email' ? 'email' : channel === 'link' ? 'document' : 'whatsapp',
+        title,
+        details: `Plot ${plot.plotNo}, ${plot.propertyName}${payment ? ` · with ${payment.paymentFor} ${rupees(payment.amount)}` : ''}`,
+        leadId: recipient.leadId || undefined,
+        propertyId: plot.propertyId,
+        property: plot.propertyName,
+        source: 'auto',
+      },
+      actor,
+    )
+  })
+}
+
 /* ── Routes ─────────────────────────────────────────────── */
 
 /** GET /api/document-shares/config — which channels can really send */
@@ -256,6 +331,7 @@ router.get('/', async (req, res) => {
       }
     }
     if (req.query.leadId) filter['recipient.leadId'] = norm(req.query.leadId)
+    if (req.query.customerId) filter['recipient.customerId'] = norm(req.query.customerId)
     if (req.query.paymentId) filter.paymentId = norm(req.query.paymentId)
     const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 100, 1), 300)
     const shares = await db.collection(SHARES).find(filter, { projection: { _id: 0 } }).sort({ createdAt: -1 }).limit(limit).toArray()
@@ -323,7 +399,7 @@ router.post('/', async (req, res) => {
         plotUid: plot.plotUid,
         plotNo: plot.plotNo,
         phase: plot.phase,
-        recipient: { type: recipient.type, leadId: recipient.leadId || null, name: recipient.name },
+        recipient: { type: recipient.type, leadId: recipient.leadId || null, customerId: recipient.customerId || null, name: recipient.name },
         note,
         by: actor,
       }
@@ -346,26 +422,12 @@ router.post('/', async (req, res) => {
             : await sendWhatsAppChannel({ recipient, plot, payment, docs: ordered, links, note })
         const rec = { id, ...record, status: 'sent', to: r.to, delivery: r.delivery, providerMessageId: r.providerMessageId || null, attempts: r.attempts || 1, createdAt: new Date(), sentAt: new Date() }
         await db.collection(SHARES).insertOne(rec)
-        await db.collection('plot_activity').insertOne({
-          id: `pa-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
-          propertyId: plot.propertyId,
-          propertyName: plot.propertyName,
-          phase: plot.phase,
-          plotUid: plot.plotUid,
-          plotNo: plot.plotNo,
-          type: 'document',
-          title: `${ordered.map((d) => d.label).join(', ')} sent to ${recipient.name || 'customer'} by ${channel === 'email' ? 'email' : 'WhatsApp'}`,
-          note: r.to,
-          documentShareId: id,
-          paymentId: payment?.id || null,
-          changes: [],
-          actor,
-          createdAt: new Date(),
-        })
+        await recordShareActivity(db, { shareId: id, how: 'sent', channel, docs: ordered, recipient, plot, payment, note, actor, to: r.to })
         results.push({ channel, status: 'sent', shareId: id, to: r.to, delivery: r.delivery, sentAt: rec.sentAt })
       } catch (err) {
         const to = channel === 'email' ? recipient.email || null : formatWhatsAppNumber(recipient.phone)
         await db.collection(SHARES).insertOne({ id, ...record, status: 'failed', to, error: err.message, attempts: err.attempts || 1, createdAt: new Date() })
+        await safely(() => recordShareActivity(db, { shareId: id, how: 'failed', channel, docs: ordered, recipient, plot, payment, note, actor, to, error: err.message }))
         results.push({ channel, status: 'failed', shareId: id, to, error: err.message })
       } finally {
         await db.collection(LOCKS).deleteOne({ lockId }).catch(() => {})
@@ -375,6 +437,66 @@ router.post('/', async (req, res) => {
   } catch (err) {
     console.error('Document share error:', err.message)
     return res.status(500).json({ success: false, error: 'Could not send the documents. Please try again.' })
+  }
+})
+
+/**
+ * POST /api/document-shares/links
+ * { documentIds[], channel: 'whatsapp'|'email'|'link', recipient, propertyId, plotUid, plotNo, phase, note? }
+ * For when the provider is not configured: returns private links for the chosen documents and records
+ * that they were handed to the customer (status "shared": the link was given, delivery is not confirmed).
+ */
+router.post('/links', async (req, res) => {
+  try {
+    const b = req.body || {}
+    const documentIds = Array.isArray(b.documentIds) ? [...new Set(b.documentIds.map(norm).filter(Boolean))].slice(0, 10) : []
+    const channel = ['whatsapp', 'email', 'link'].includes(b.channel) ? b.channel : 'link'
+    if (!documentIds.length) return res.status(400).json({ success: false, error: 'Select at least one document.' })
+    const db = await getDb()
+    const { ids: propertyIds, name: propertyName } = await propertyIdsOf(db, norm(b.propertyId))
+    if (!propertyName) return res.status(404).json({ success: false, error: 'Property not found' })
+    const plot = { propertyId: propertyIds[0], propertyName, plotUid: norm(b.plotUid) || null, plotNo: norm(b.plotNo), phase: norm(b.phase) || null }
+    if (!plot.plotNo) return res.status(400).json({ success: false, error: 'Select a plot.' })
+    const docs = await findPlotDocuments(db, documentIds)
+    const samePhase = (d) => !plot.phase || !d.phase || d.phase === plot.phase
+    const valid = docs.filter((d) => propertyIds.includes(d.propertyId) && ((plot.plotUid && d.plotUid === plot.plotUid) || (d.plotNo === plot.plotNo && samePhase(d))))
+    if (valid.length !== documentIds.length) return res.status(400).json({ success: false, error: 'Some selected documents do not belong to this plot or were deleted.' })
+    const ordered = documentIds.map((id) => valid.find((d) => d.id === id))
+    const recipient = await resolveRecipient(db, b.recipient, plot)
+    if (!recipient) return res.status(400).json({ success: false, error: 'Choose a customer.' })
+
+    const base = publicBase(req)
+    const links = ordered.map((d) => ({ id: d.id, label: d.label, name: d.name, url: `${base}${sharedPathOf(d)}` }))
+    const actor = actorOf(req)
+    const id = `ds-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`
+    const to = channel === 'email' ? recipient.email || null : channel === 'whatsapp' ? formatWhatsAppNumber(recipient.phone) : null
+    await db.collection(SHARES).insertOne({
+      id,
+      idempotencyKey: `link:${id}`,
+      channel: channel === 'link' ? 'link' : channel,
+      documentIds,
+      documents: ordered.map((d) => ({ id: d.id, label: d.label, name: d.name, mime: d.mime, size: d.size })),
+      paymentId: null,
+      payment: null,
+      propertyId: plot.propertyId,
+      propertyName: plot.propertyName,
+      plotUid: plot.plotUid,
+      plotNo: plot.plotNo,
+      phase: plot.phase,
+      recipient: { type: recipient.type, leadId: recipient.leadId || null, customerId: recipient.customerId || null, name: recipient.name },
+      note: norm(b.note).slice(0, 500),
+      by: actor,
+      status: 'shared',
+      delivery: 'link',
+      to,
+      createdAt: new Date(),
+      sentAt: new Date(),
+    })
+    await recordShareActivity(db, { shareId: id, how: 'link', channel, docs: ordered, recipient, plot, payment: null, note: norm(b.note).slice(0, 500), actor, to })
+    return res.json({ success: true, shareId: id, links, recipient: { name: recipient.name, phone: recipient.phone, email: recipient.email } })
+  } catch (err) {
+    console.error('Document link share error:', err.message)
+    return res.status(500).json({ success: false, error: 'Could not prepare the links. Please try again.' })
   }
 })
 

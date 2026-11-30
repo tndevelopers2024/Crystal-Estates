@@ -1,6 +1,6 @@
 import { round2 } from './land.js'
+import { countsAsReceived } from './paymentLinks.js'
 
-const countsAsReceived = (p) => !['Bounced', 'Refunded', 'Cancelled', 'Failed', 'Pending', 'Pending clearance'].includes(p?.status)
 const toIsoDate = (v) => {
   if (!v) return ''
   const s = String(v).trim()
@@ -132,6 +132,7 @@ export async function loadCentralPayments(db) {
       brokerName: broker?.name || '',
       brokerPhone: broker?.phone || '',
       createdAt: a.createdAt,
+      createdBy: a.actor || null,
     })
   }
 

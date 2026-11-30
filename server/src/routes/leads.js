@@ -15,12 +15,12 @@ import {
 } from '../lib/customers.js'
 import { BROKER_PAYMENTS, logBroker } from '../lib/brokers.js'
 import { loadCentralPayments } from '../lib/centralPayments.js'
+import { resolvePlotLink, plotFieldsOf, mirrorPaymentToPlot, logPlotPaymentChange, countsAsReceived } from '../lib/paymentLinks.js'
 
 const router = Router()
 
 /** Payment states: only "Received" money counts towards the balance. */
 export const PAYMENT_STATUSES = ['Received', 'Pending clearance', 'Failed']
-const countsAsReceived = (p) => (p.status || 'Received') === 'Received'
 
 /**
  * Helper to format Indian currency
@@ -287,6 +287,7 @@ router.delete('/payments/:paymentId', async (req, res) => {
 
     await db.collection('payments').deleteOne({ id: paymentId })
     await db.collection('plot_activity').deleteMany({ paymentId })
+    await logPlotPaymentChange(db, payment, `Payment removed: ${payment.paymentFor || 'Payment'} ${payment.amountFormatted || payment.amount}`, { actor: await actorFromRequest(req) })
     if (payment.leadId) {
       await db.collection('leads').updateOne(
         { id: payment.leadId },
@@ -340,6 +341,11 @@ router.patch('/payments/:paymentId', async (req, res) => {
       if (!PAYMENT_STATUSES.includes(b.status)) return res.status(400).json({ success: false, error: 'Choose Received, Pending clearance or Failed' })
       set.status = b.status
     }
+    if (b.propertyId !== undefined || b.plotNo !== undefined) {
+      const pl = await resolvePlotLink(db, { propertyId: b.propertyId ?? payment.propertyId, plotUid: b.plotUid, plotNo: b.plotNo ?? payment.plotNo, phase: b.phase })
+      if (pl.error) return res.status(400).json({ success: false, error: pl.error })
+      Object.assign(set, plotFieldsOf(pl.link))
+    }
     if (!Object.keys(set).length) return res.status(400).json({ success: false, error: 'Nothing to change' })
 
     // The sale can't be overpaid: received money is limited to the agreed price
@@ -357,10 +363,17 @@ router.patch('/payments/:paymentId', async (req, res) => {
 
     const changed = Object.keys(set).filter((k) => String(payment[k] ?? '') !== String(set[k] ?? ''))
     await db.collection('payments').updateOne({ id: paymentId }, { $set: { ...set, editedAt: new Date() } })
+    const plotCopies = await db.collection('plot_activity').countDocuments({ paymentId })
     await db.collection('plot_activity').updateMany(
       { paymentId },
-      { $set: { ...(set.amount !== undefined ? { amount: set.amount, title: `${next.paymentFor} of ${next.amountFormatted} from ${next.leadName}` } : {}), ...(set.mode !== undefined ? { mode: set.mode } : {}), ...(set.referenceNo !== undefined ? { referenceNo: set.referenceNo } : {}), ...(set.paidOn !== undefined ? { paidOn: set.paidOn } : {}) } },
+      { $set: { ...(set.status !== undefined ? { status: set.status } : {}), ...(set.plotNo !== undefined ? { propertyId: set.propertyId, propertyName: set.property, plotUid: set.plotUid, plotNo: set.plotNo, phase: set.phase } : {}), ...(set.paymentFor !== undefined ? { note: set.paymentFor } : {}), ...(set.amount !== undefined ? { amount: set.amount, title: `${next.paymentFor} of ${next.amountFormatted} from ${next.leadName}` } : {}), ...(set.mode !== undefined ? { mode: set.mode } : {}), ...(set.referenceNo !== undefined ? { referenceNo: set.referenceNo } : {}), ...(set.paidOn !== undefined ? { paidOn: set.paidOn } : {}) } },
     )
+    // A payment linked to a plot for the first time gets its entry in that plot's history; later edits are noted there
+    const actorForPlot = await actorFromRequest(req)
+    if (next.plotLinked) {
+      if (!plotCopies) await mirrorPaymentToPlot(db, next, { actor: actorForPlot, customerName: next.customerName || next.leadName })
+      else if (changed.length) await logPlotPaymentChange(db, next, `Payment updated: ${next.paymentFor} ${next.amountFormatted || ''} (${changed.join(', ')})`.replace('  ', ' '), { actor: actorForPlot })
+    }
     if (payment.leadId) {
       const lead = await db.collection('leads').findOne({ id: payment.leadId }, { projection: { _id: 0 } })
       if (lead) {
@@ -575,6 +588,10 @@ router.post('/:id/payments', async (req, res) => {
       }
     }
 
+    // Every payment names its project and plot
+    const plotCheck = await resolvePlotLink(db, { propertyId, plotUid, plotNo, phase })
+    if (plotCheck.error) return res.status(400).json({ success: false, error: plotCheck.error })
+
     const formatted = amountFormatted || formatCurrency(numAmount)
     const paymentId = `pay-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
 
@@ -603,54 +620,14 @@ router.post('/:id/payments', async (req, res) => {
     if (docIds.length) paymentRecord.documentIds = docIds
 
     // Plot link: stored on the payment and mirrored into that plot's activity log
-    // Project only (no plot) is stored too, so the payment maps to the right listing
-    const linkedPlot = String(plotNo || '').trim()
-    if (propertyId) {
-      const prop = await db.collection('featured_plots').findOne(
-        { $or: [{ id: String(propertyId) }, { projectId: String(propertyId) }] },
-        { projection: { _id: 0, id: 1, name: 1 } }
-      )
-      if (prop) {
-        paymentRecord.propertyId = prop.id
-        paymentRecord.property = prop.name || paymentRecord.property
-        if (linkedPlot) {
-          Object.assign(paymentRecord, {
-            plotUid: String(plotUid || '').trim() || null,
-            plotNo: linkedPlot,
-            phase: String(phase || '').trim() || null,
-            plotLinked: true,
-          })
-          if (!unitAllotted) paymentRecord.unitAllotted = `Plot ${linkedPlot}`
-        }
-      }
-    }
+    Object.assign(paymentRecord, plotFieldsOf(plotCheck.link))
+    if (String(unitAllotted || '').trim()) paymentRecord.unitAllotted = String(unitAllotted).trim()
+    paymentRecord.customerName = lead.name
 
     // 1. Save to dedicated payments collection for CRM accounts
     await db.collection('payments').insertOne(paymentRecord)
 
-    if (paymentRecord.plotLinked) {
-      await db.collection('plot_activity').insertOne({
-        id: `pa-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-        propertyId: paymentRecord.propertyId,
-        propertyName: paymentRecord.property,
-        phase: paymentRecord.phase,
-        plotUid: paymentRecord.plotUid,
-        plotNo: paymentRecord.plotNo,
-        type: 'payment',
-        title: `${paymentFor} of ${formatted} from ${lead.name}`,
-        amount: numAmount,
-        mode,
-        referenceNo: paymentRecord.referenceNo,
-        paidOn: paymentRecord.paidOn,
-        note: paymentFor,
-        paymentId,
-        leadId: id,
-        ...(docIds.length ? { documentIds: docIds } : {}),
-        changes: [],
-        actor: actor && actor.name ? { name: String(actor.name).slice(0, 120), email: String(actor.email || '').slice(0, 160) } : { name: 'CRM user', email: '' },
-        createdAt: new Date(),
-      })
-    }
+    await mirrorPaymentToPlot(db, paymentRecord, { actor, customerName: lead.name })
 
     // 2. Build activity log
     const actEntry = {

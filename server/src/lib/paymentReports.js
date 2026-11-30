@@ -3,8 +3,11 @@ import { PARTIES, brokerDetail, parseRupees } from './brokers.js'
 import { round2, today } from './land.js'
 import { addSheet } from './landExport.js'
 import { loadCentralPayments } from './centralPayments.js'
+import { countsAsReceived } from './paymentLinks.js'
+import { plotHistoryRows, customerTimelineRows, brokerLogRows, sortHistory } from './history.js'
 
-const isReceived = (p) => !['Bounced', 'Refunded', 'Cancelled'].includes(p?.status)
+// Only money that has actually arrived counts (pending clearance and failed payments do not)
+const isReceived = countsAsReceived
 const clean = (v) => String(v ?? '').trim()
 const payDate = (p) => p?.paidOn || (p?.createdAt ? new Date(p.createdAt).toISOString().slice(0, 10) : '')
 
@@ -539,12 +542,69 @@ export function filterCentralPayments(rows, filters = {}) {
   })
 }
 
+/**
+ * The complete history of these payments: when each was recorded and edited, the plot's history entries,
+ * the customer's timeline entries, documents sent with it and the broker log of the same deals.
+ * Every row carries paymentId (when it belongs to one payment) so it can be matched back.
+ */
+export async function paymentHistoryRows(db, rows) {
+  const ids = rows.map((r) => r.id)
+  if (!ids.length) return []
+  const leadIds = [...new Set(rows.map((r) => r.leadId).filter(Boolean))]
+  const customerIds = [...new Set(rows.map((r) => r.customerId).filter(Boolean))]
+  const [plotActs, custActs, shares, listings] = await Promise.all([
+    db.collection('plot_activity').find({ $or: [{ paymentId: { $in: ids } }, { paymentLogId: { $in: ids } }, { id: { $in: ids } }] }, { projection: { _id: 0 } }).toArray(),
+    db.collection('customer_activity').find({ paymentId: { $in: ids } }, { projection: { _id: 0 } }).toArray(),
+    db.collection('document_shares').find({ paymentId: { $in: ids } }, { projection: { _id: 0 } }).toArray(),
+    db.collection('featured_plots').find({}, { projection: { _id: 0, id: 1, projectId: 1, name: 1 } }).toArray(),
+  ])
+  const nameOf = new Map()
+  for (const l of listings) {
+    if (l.id) nameOf.set(l.id, l.name)
+    if (l.projectId) nameOf.set(l.projectId, l.name)
+  }
+  const projectName = (id, fb) => nameOf.get(id) || fb || ''
+  const brokerDocs = await db.collection(PARTIES).find({ type: 'broker' }, { projection: { _id: 0, id: 1, name: 1 } }).toArray()
+  const brokerName = (id) => brokerDocs.find((b) => b.id === id)?.name || ''
+  const out = []
+  for (const r of rows) {
+    const base = { customer: r.leadName || '', project: r.property || '', plot: r.plotNo ? `Plot ${r.plotNo}` : '', amount: Number(r.amount) || 0, broker: r.brokerName || '', paymentId: r.id }
+    if (r.createdAt) out.push({ ...base, key: `rec:${r.id}`, when: new Date(r.createdAt), source: 'Payment record', type: 'Recorded', title: `${r.paymentFor || 'Payment'} of ₹${Number(r.amount || 0).toLocaleString('en-IN')} recorded (${r.status || 'Received'})`, details: [r.mode, r.referenceNo && `Ref ${r.referenceNo}`, r.paidOn && `Paid ${r.paidOn}`, r.note].filter(Boolean).join(' · '), status: r.status || 'Received', by: r.createdBy?.name || '' })
+    if (r.editedAt) out.push({ ...base, key: `edit:${r.id}`, when: new Date(r.editedAt), source: 'Payment record', type: 'Edited', title: 'Payment details edited', details: '', status: r.status || 'Received', by: r.editedBy?.name || '' })
+  }
+  out.push(...plotHistoryRows(plotActs, { projectName }))
+  out.push(...customerTimelineRows(custActs, { customerName: (a) => rows.find((r) => r.id === a.paymentId)?.leadName || '', projectName }))
+  for (const sh of shares) {
+    out.push({
+      key: `share:${sh.id}`,
+      when: new Date(sh.sentAt || sh.createdAt),
+      source: 'Document sharing',
+      type: 'Documents sent',
+      title: `${(sh.documents || []).map((d) => d.label).join(', ')} ${sh.status === 'sent' ? 'sent' : sh.status === 'shared' ? 'shared as a link' : 'could not be sent'} by ${sh.channel === 'email' ? 'email' : sh.channel === 'link' ? 'link' : 'WhatsApp'}`,
+      details: [sh.to, sh.error].filter(Boolean).join(' · '),
+      customer: sh.recipient?.name || '',
+      project: projectName(sh.propertyId, sh.propertyName),
+      plot: sh.plotNo ? `Plot ${sh.plotNo}` : '',
+      amount: '',
+      status: sh.status === 'sent' ? 'Sent' : sh.status === 'shared' ? 'Link shared' : 'Failed',
+      broker: '',
+      by: sh.by?.name || '',
+      paymentId: sh.paymentId,
+    })
+  }
+  // the broker side of the same deals (assignment, commission terms, commission paid)
+  const brokerRows = await brokerLogRows(db, { leadIds, customerIds, ownerKeys: [], brokerName })
+  out.push(...brokerRows.map((b) => ({ ...b, paymentId: null })))
+  return sortHistory(out)
+}
+
 /** 4. Centralized All-Payments ExcelJS Workbook */
-export async function buildCentralPaymentsWorkbook(db, { filters = {}, scope = 'all', by = 'CRM user' } = {}) {
+export async function buildCentralPaymentsWorkbook(db, { filters = {}, scope = 'all', ids = [], by = 'CRM user' } = {}) {
   const all = await loadCentralPayments(db)
-  const rows = scope === 'filtered' ? filterCentralPayments(all, filters) : all
+  const rows = ids.length ? all.filter((p) => ids.includes(p.id)) : scope === 'filtered' ? filterCentralPayments(all, filters) : all
   const wb = newWorkbook()
-  const scopeText = scope === 'filtered' ? 'Filtered payment records' : 'All centralized payment records'
+  const scopeText = ids.length ? `${rows.length} selected payment records` : scope === 'filtered' ? 'Filtered payment records' : 'All centralized payment records'
+  const plotDisplay = (p) => (p.plotNo ? `Plot ${p.plotNo}` : p.unitAllotted && p.unitAllotted !== 'Not allotted' ? p.unitAllotted : '')
 
   addSheet(wb, {
     name: 'All Payments',
@@ -554,7 +614,7 @@ export async function buildCentralPaymentsWorkbook(db, { filters = {}, scope = '
       { header: 'Date', key: 'paidOn', type: 'date' },
       { header: 'Module', key: 'sourceModule', width: 18 },
       { header: 'Customer / Recipient', key: 'leadName', width: 24 },
-      { header: 'Broker', key: 'brokerName', width: 22 },
+      { header: 'Customer phone', key: 'customerPhone', width: 16 },
       { header: 'Project / Property', key: 'property', width: 24 },
       { header: 'Plot / Unit', key: 'plotDisplay', width: 14 },
       { header: 'Payment Type', key: 'paymentFor', width: 20 },
@@ -562,17 +622,112 @@ export async function buildCentralPaymentsWorkbook(db, { filters = {}, scope = '
       { header: 'Reference / Txn ID', key: 'referenceNo', width: 20 },
       { header: 'Status', key: 'status', width: 16 },
       { header: 'Amount (₹)', key: 'amount', type: 'money', total: true },
+      { header: 'Agreed price (₹)', key: 'dealValue', type: 'money' },
       { header: 'Pending Balance (₹)', key: 'balance', type: 'money', total: true },
+      { header: 'Broker', key: 'brokerName', width: 22 },
+      { header: 'Broker phone', key: 'brokerPhone', width: 16 },
       { header: 'Notes', key: 'note', width: 32, wrap: true },
+      { header: 'Payment ID', key: 'id', width: 22 },
     ],
-    rows: rows.map((p) => ({
-      ...p,
-      plotDisplay: p.plotNo ? `Plot ${p.plotNo}` : p.unitAllotted && p.unitAllotted !== 'Not allotted' ? p.unitAllotted : '',
-    })),
+    rows: rows.map((p) => ({ ...p, plotDisplay: plotDisplay(p) })),
+  })
+
+  // the customers behind these payments, with their totals
+  const custMap = new Map()
+  for (const p of rows) {
+    if (['Broker Commission', 'Land Commission'].includes(p.sourceModule)) continue
+    const key = p.customerId || p.leadId || p.leadName
+    if (!key) continue
+    const e = custMap.get(key) || { name: p.leadName, phone: p.customerPhone, count: 0, received: 0, awaiting: 0, deal: p.dealValue, pending: p.balance, projects: new Set(), plots: new Set(), brokers: new Set() }
+    e.count += 1
+    if (isReceived(p)) e.received += Number(p.amount) || 0
+    else if (['Pending', 'Pending clearance'].includes(p.status)) e.awaiting += Number(p.amount) || 0
+    if (p.property) e.projects.add(p.property)
+    if (p.plotNo) e.plots.add(`${p.property || ''} · Plot ${p.plotNo}`.replace(/^ · /, ''))
+    if (p.brokerName) e.brokers.add(p.brokerName)
+    custMap.set(key, e)
+  }
+  addSheet(wb, {
+    name: 'Customers',
+    title: 'Customers in these payments',
+    subtitle: makeSubtitle(scopeText, `${custMap.size} customer${custMap.size === 1 ? '' : 's'}`, by),
+    columns: [
+      { header: 'Customer', key: 'name', width: 26 },
+      { header: 'Phone', key: 'phone', width: 16 },
+      { header: 'Projects', key: 'projects', width: 28, wrap: true },
+      { header: 'Plots', key: 'plots', width: 30, wrap: true },
+      { header: 'Brokers', key: 'brokers', width: 24, wrap: true },
+      { header: 'Payments', key: 'count', type: 'int', total: true },
+      { header: 'Received (₹)', key: 'received', type: 'money', total: true },
+      { header: 'Awaiting clearance (₹)', key: 'awaiting', type: 'money', total: true },
+      { header: 'Agreed price (₹)', key: 'deal', type: 'money' },
+      { header: 'Pending balance (₹)', key: 'pending', type: 'money' },
+    ],
+    rows: [...custMap.values()].map((e) => ({ ...e, projects: [...e.projects].join('\n'), plots: [...e.plots].join('\n'), brokers: [...e.brokers].join(', ') })).sort((a, b) => String(a.name).localeCompare(String(b.name))),
+  })
+
+  // brokers involved: contact, payments through them, commission paid out
+  const brokerMap = new Map()
+  for (const p of rows) {
+    const id = p.brokerId
+    if (!id) continue
+    const e = brokerMap.get(id) || { name: p.brokerName, phone: p.brokerPhone, deals: new Set(), through: 0, thoughCount: 0, commission: 0, commissionCount: 0 }
+    if (['Broker Commission', 'Land Commission'].includes(p.sourceModule)) {
+      e.commission += Number(p.amount) || 0
+      e.commissionCount += 1
+    } else {
+      e.through += isReceived(p) ? Number(p.amount) || 0 : 0
+      e.thoughCount += 1
+      e.deals.add(p.leadName)
+    }
+    brokerMap.set(id, e)
+  }
+  addSheet(wb, {
+    name: 'Brokers',
+    title: 'Brokers and commission in these payments',
+    subtitle: makeSubtitle(scopeText, `${brokerMap.size} broker${brokerMap.size === 1 ? '' : 's'}`, by),
+    columns: [
+      { header: 'Broker', key: 'name', width: 26 },
+      { header: 'Phone', key: 'phone', width: 16 },
+      { header: 'Customers', key: 'deals', width: 30, wrap: true },
+      { header: 'Customer payments', key: 'thoughCount', type: 'int', total: true },
+      { header: 'Received through broker (₹)', key: 'through', type: 'money', total: true },
+      { header: 'Commission payments', key: 'commissionCount', type: 'int', total: true },
+      { header: 'Commission paid (₹)', key: 'commission', type: 'money', total: true },
+    ],
+    rows: [...brokerMap.values()].map((e) => ({ ...e, deals: [...e.deals].join(', ') })).sort((a, b) => String(a.name).localeCompare(String(b.name))),
+  })
+
+  // the complete history of these payments
+  const history = await paymentHistoryRows(db, rows)
+  const byPayment = new Map(rows.map((p) => [p.id, p]))
+  addSheet(wb, {
+    name: 'Payment activity',
+    title: 'Complete payment activity and history',
+    subtitle: makeSubtitle(scopeText, `${history.length} entr${history.length === 1 ? 'y' : 'ies'}`, by),
+    columns: [
+      { header: 'Date & time', key: 'when', type: 'datetime' },
+      { header: 'Source', key: 'source', width: 18 },
+      { header: 'Type', key: 'type', width: 16 },
+      { header: 'Activity', key: 'title', width: 46, wrap: true },
+      { header: 'Details', key: 'details', width: 44, wrap: true },
+      { header: 'Customer', key: 'customer', width: 24 },
+      { header: 'Project', key: 'project', width: 24 },
+      { header: 'Plot', key: 'plot', width: 14 },
+      { header: 'Payment date', key: 'payDate', type: 'date' },
+      { header: 'Amount (₹)', key: 'amount', type: 'money' },
+      { header: 'Status', key: 'status', width: 15 },
+      { header: 'Broker', key: 'broker', width: 20 },
+      { header: 'Done by', key: 'by', width: 18 },
+    ],
+    rows: history.map((h) => {
+      const p = h.paymentId ? byPayment.get(h.paymentId) : null
+      return { ...h, payDate: p?.paidOn || '', customer: h.customer || p?.leadName || '', project: h.project || p?.property || '', plot: h.plot || (p ? plotDisplay(p) : ''), amount: h.amount === '' && p ? Number(p.amount) : h.amount, broker: h.broker || p?.brokerName || '' }
+    }),
   })
 
   return {
     workbook: wb,
-    filename: `All-Payments-${today()}.xlsx`,
+    filename: ids.length ? `Payments-selected-${rows.length}-${today()}.xlsx` : `All-Payments-${today()}.xlsx`,
   }
 }

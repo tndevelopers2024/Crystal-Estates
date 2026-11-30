@@ -6,6 +6,7 @@ import { useDialog } from '../../context/DialogContext'
 import { updateLeadPayment, deletePayment } from '../../lib/api'
 import { LandModal, Field, TextInput, NumberInput, SelectInput, FormError, inr, fmtDate } from '../land/LandKit'
 import { Badge, btnGhost, btnPrimary } from '../common/PageKit'
+import ProjectPlotPicker, { hasPlot, resolveTarget } from '../common/ProjectPlotPicker'
 
 export const PAYMENT_STATUSES = ['Received', 'Pending clearance', 'Failed']
 const STATUS_TONE = { Received: 'green', 'Pending clearance': 'amber', Failed: 'rose' }
@@ -15,7 +16,7 @@ const MODES = ['UPI', 'Bank Transfer / RTGS / NEFT', 'Cheque', 'Cash', 'Credit /
 const FOR = ['Token advance', 'Booking advance', 'Part payment', 'Full payment', 'Registration advance']
 
 /** Correct a recorded payment: amount, date, what it is for, mode, reference, status and note. */
-export function EditPaymentModal({ payment, onClose, onSaved }) {
+export function EditPaymentModal({ payment, onClose, onSaved, properties = [] }) {
   const forList = useOptions('paymentFor', FOR)
   const modeList = useOptions('paymentMode', MODES)
   const [f, setF] = useState({
@@ -27,15 +28,18 @@ export function EditPaymentModal({ payment, onClose, onSaved }) {
     status: payment.status || 'Received',
     note: payment.note || '',
   })
+  const [target, setTarget] = useState(() => resolveTarget(properties, payment))
   const [error, setError] = useState(null)
   const [saving, setSaving] = useState(false)
   const set = (k) => (v) => setF((x) => ({ ...x, [k]: v }))
   const submit = async (e) => {
     e.preventDefault()
     setError(null)
+    // Every payment belongs to a project and a plot
+    if (properties.length && !hasPlot(target)) return setError('Select the project and the plot this payment is for.')
     setSaving(true)
     try {
-      const res = await updateLeadPayment(payment.id, f)
+      const res = await updateLeadPayment(payment.id, { ...f, ...(hasPlot(target) ? target : {}) })
       onSaved(res.payment)
       onClose()
     } catch (err) {
@@ -63,6 +67,7 @@ export function EditPaymentModal({ payment, onClose, onSaved }) {
     >
       <form id="edit-payment" onSubmit={submit} className="space-y-4" noValidate>
         <FormError message={error} />
+        {properties.length > 0 && <ProjectPlotPicker properties={properties} value={target} onChange={setTarget} />}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <Field label="Amount (₹)" htmlFor="ep-amount" required>
             <NumberInput id="ep-amount" value={f.amount} onChange={set('amount')} autoFocus />
@@ -91,7 +96,7 @@ export function EditPaymentModal({ payment, onClose, onSaved }) {
  * Payments of a lead: the agreed price, what is received and pending, and every
  * payment with its status and note. Edits go through the server; onRefresh reloads the lead.
  */
-export default function LeadPayments({ lead, canEdit, onRecord, onSaveAgreedPrice, onRefresh }) {
+export default function LeadPayments({ lead, canEdit, onRecord, onSaveAgreedPrice, onRefresh, properties = [] }) {
   const { confirm, alert } = useDialog()
   const payments = useMemo(() => [...(lead.payments || [])].sort((a, b) => String(b.paidOn || b.createdAt).localeCompare(String(a.paidOn || a.createdAt))), [lead.payments])
   const received = payments.filter((p) => (p.status || 'Received') === 'Received').reduce((s, p) => s + (Number(p.amount) || 0), 0)
@@ -188,7 +193,11 @@ export default function LeadPayments({ lead, canEdit, onRecord, onSaveAgreedPric
                 </p>
                 <p className="text-[11px] text-slate-500 truncate">{[p.paymentFor, p.mode, p.referenceNo && `Ref ${p.referenceNo}`].filter(Boolean).join(' · ') || '—'}</p>
                 {p.note && <p className="text-[11px] text-slate-600 mt-0.5">{p.note}</p>}
-                {(p.propertyId || p.plotNo) && <p className="text-[10.5px] text-slate-400 mt-0.5">{[p.property, p.plotNo && `Plot ${p.plotNo}`].filter(Boolean).join(' · ')}</p>}
+                {p.plotNo ? (
+                  <p className="text-[10.5px] text-slate-400 mt-0.5">{[p.property, `Plot ${p.plotNo}`].filter(Boolean).join(' · ')}</p>
+                ) : (
+                  <p className="text-[10.5px] text-amber-700 mt-0.5">No plot linked. Edit the payment to choose its project and plot.</p>
+                )}
               </div>
               <div className="flex items-center gap-0.5 shrink-0">
                 <span className="text-[11px] text-slate-500 mr-1">{p.paidOn ? fmtDate(p.paidOn) : p.date}</span>
@@ -208,7 +217,7 @@ export default function LeadPayments({ lead, canEdit, onRecord, onSaveAgreedPric
         </ul>
       )}
 
-      {edit && <EditPaymentModal payment={edit} onClose={() => setEdit(null)} onSaved={() => onRefresh()} />}
+      {edit && <EditPaymentModal payment={edit} properties={properties} onClose={() => setEdit(null)} onSaved={() => onRefresh()} />}
     </div>
   )
 }

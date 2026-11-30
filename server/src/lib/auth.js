@@ -194,6 +194,9 @@ export function ruleFor(method, p) {
   if (m === 'POST' && p === '/documents') return EDIT_ANY('documents', 'payments')
   if (p.startsWith('/documents')) return get ? VIEW_ANY('documents') : EDIT_ANY('documents')
 
+  // Excel files built from tables people can already see on a report page
+  if (p.startsWith('/exports')) return VIEW_ANY('reports', 'management', 'payments', 'customers', 'leads', 'followups', 'visits', 'properties')
+
   // Payment reports & ExcelJS exports (Management, Reports, Payments)
   if (p.startsWith('/reports')) return VIEW_ANY('management', 'reports', 'payments')
 

@@ -11,6 +11,14 @@ export async function fetchPaymentReportsOverview() {
   return data
 }
 
+/** One payment with its relationships (same plot, other payments, broker commission) and its complete history. */
+export async function fetchPaymentDetail(id) {
+  const res = await fetch(getApiUrl(`/api/reports/payment-detail?id=${encodeURIComponent(id)}`))
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok || data.success === false) throw new Error(data.error || `Could not load the payment (HTTP ${res.status})`)
+  return data
+}
+
 /**
  * Download an independent ExcelJS workbook for one report type:
  *   type: 'plot-payments' | 'customer-payments' | 'broker-payments'

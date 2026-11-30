@@ -176,6 +176,9 @@ export const fetchPlotRecipients = ({ propertyId, plotUid, plotNo, phase }) =>
  */
 export const sendPlotDocuments = (body) => call('/api/document-shares', { method: 'POST', body })
 
+/** Private links for chosen plot documents, recorded as shared (works without WhatsApp / mail set up on the server). */
+export const shareDocumentLinks = (body) => call('/api/document-shares/links', { method: 'POST', body })
+
 export const fetchShareHistory = (params = {}) => {
   const q = new URLSearchParams(Object.entries(params).filter(([, v]) => v))
   return call(`/api/document-shares?${q}`)

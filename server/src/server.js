@@ -20,6 +20,7 @@ import plotDocumentsRouter, { ensurePlotDocumentIndexes } from './routes/plotDoc
 import documentSharesRouter, { ensureDocumentShareIndexes } from './routes/documentShares.js'
 import landRouter, { ensureLandIndexes } from './routes/land.js'
 import brokersRouter from './routes/brokers.js'
+import exportsRouter from './routes/exports.js'
 import reportsRouter from './routes/reports.js'
 import { apiPolicy } from './lib/auth.js'
 import { ensureRoles } from './lib/roles.js'
@@ -222,6 +223,7 @@ app.use('/api/plot-documents', plotDocumentsRouter)
 app.use('/api/document-shares', documentSharesRouter)
 app.use('/api/land', landRouter)
 app.use('/api/brokers', brokersRouter)
+app.use('/api/exports', exportsRouter)
 app.use('/api/reports', reportsRouter)
 app.use('/api/crm-options', optionsRouter)
 app.use('/api/plots', layoutRouter)

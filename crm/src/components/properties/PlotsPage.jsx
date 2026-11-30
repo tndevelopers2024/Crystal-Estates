@@ -39,6 +39,8 @@ import {
   savePlotBooking,
   fetchLeads,
   deletePlotEntry,
+  recordLeadPayment,
+  deletePayment,
 } from '../../lib/api'
 import {
   canonicalLayoutSlug,
@@ -60,7 +62,7 @@ import { usePlotDocuments, PlotDocumentsManager } from './PlotDocuments'
 import ReferralPanel from '../brokers/ReferralPanel'
 import PlotPaymentEdit from './PlotPaymentEdit'
 import SearchSelect from '../common/SearchSelect'
-import { PaymentStatusBadge, PAYMENT_STATUSES } from '../leads/LeadMoney'
+import { PaymentStatusBadge, PAYMENT_STATUSES, EditPaymentModal } from '../leads/LeadMoney'
 import { bookingOwner } from '../../lib/brokersApi'
 import { PlotDocumentChecklist, ShareChannelPicker, ShareResults, ConsentNote, useDocumentSender, useShareConfig } from '../documents/PlotDocumentSharing'
 import { newRequestKey } from '../../lib/plotDocumentsApi'
@@ -321,9 +323,10 @@ function HistoryTimeline({ entries }) {
             </div>
             {e.type === 'payment' && (
               <p className="text-xs text-slate-600 mt-0.5">
-                {[e.mode, e.referenceNo && `Ref ${e.referenceNo}`, e.paidOn && `Paid on ${e.paidOn}`].filter(Boolean).join(' · ')}
+                {[e.status && e.status !== 'Received' && e.status, e.mode, e.referenceNo && `Ref ${e.referenceNo}`, e.paidOn && `Paid on ${e.paidOn}`].filter(Boolean).join(' · ')}
               </p>
             )}
+            {e.customerName && (e.type === 'payment' || e.type === 'document') && <p className="text-xs text-slate-500 mt-0.5">Customer: {e.customerName}</p>}
             {e.note && <p className="text-xs text-slate-600 mt-1 whitespace-pre-line">{e.note}</p>}
             {Array.isArray(e.changes) && e.changes.length > 0 && (
               <ul className="mt-1.5 space-y-0.5">
@@ -376,6 +379,8 @@ function PlotPanel({ property, plot, isNew, phaseName, existingPlots, onSavePlot
   const [booking, setBooking] = useState({})
   const [payment, setPayment] = useState({ amount: '', mode: 'Bank transfer', referenceNo: '', paidOn: new Date().toISOString().slice(0, 10), note: '', status: 'Received' })
   const [editPay, setEditPay] = useState(null)
+  const [payLeadId, setPayLeadId] = useState('')
+  const [payFor, setPayFor] = useState('Part payment')
   const [allLeads, setAllLeads] = useState(null)
   const [note, setNote] = useState('')
   const [history, setHistory] = useState({ activities: [], legacyPayments: [], relatedLeads: [] })
@@ -438,7 +443,7 @@ function PlotPanel({ property, plot, isNew, phaseName, existingPlots, onSavePlot
   }, [plot?.uid, isNew])
 
   useEffect(() => {
-    if (tab !== 'booking' || isNew || allLeads) return undefined
+    if ((tab !== 'booking' && tab !== 'payments') || isNew || allLeads) return undefined
     let active = true
     fetchLeads()
       .then((d) => active && setAllLeads(d.leads || []))
@@ -447,6 +452,11 @@ function PlotPanel({ property, plot, isNew, phaseName, existingPlots, onSavePlot
       active = false
     }
   }, [tab, isNew, allLeads])
+
+  // The payment is from the plot's buyer unless another customer is chosen
+  useEffect(() => {
+    setPayLeadId(plot?.booking?.leadId || '')
+  }, [plot?.uid, plot?.booking?.leadId])
 
   const plotUid = plot?.uid
   const plotNo = plot?.plotNo
@@ -477,7 +487,7 @@ function PlotPanel({ property, plot, isNew, phaseName, existingPlots, onSavePlot
   const payments = useMemo(() => {
     const logged = history.activities
       .filter((a) => a.type === 'payment')
-      .map((a) => ({ id: a.id, amount: Number(a.amount) || 0, mode: a.mode, ref: a.referenceNo, date: a.paidOn || a.createdAt, by: a.actor?.name, note: a.note, source: 'Plot log', documentIds: a.documentIds || [], status: a.status || 'Received', customerName: a.customerName, editable: !a.paymentId }))
+      .map((a) => ({ id: a.id, amount: Number(a.amount) || 0, mode: a.mode, ref: a.referenceNo, date: a.paidOn || a.createdAt, by: a.actor?.name, note: a.note, source: a.paymentId ? 'Payment' : 'Plot log', documentIds: a.documentIds || [], status: a.status || 'Received', customerName: a.customerName, editable: true, paymentId: a.paymentId || null, paymentFor: a.note, referenceNo: a.referenceNo, paidOn: a.paidOn }))
     const legacy = history.legacyPayments.map((p) => ({
       id: p.id,
       amount: Number(p.amount) || 0,
@@ -605,38 +615,41 @@ function PlotPanel({ property, plot, isNew, phaseName, existingPlots, onSavePlot
     e.preventDefault()
     setError(null)
     const amount = parseRupees(payment.amount)
+    if (!payLeadId) return setError('Choose the customer this payment is from.')
     if (!amount || amount <= 0) return setError('Enter a valid payment amount.')
     const sharing = payDocs.length > 0 && payChannels.length > 0
     setSaving(true)
     sender.reset()
     try {
-      const saved = await addPlotActivity({
-        propertyId: propId,
-        propertyName: property.name,
-        phase: plot.phase,
-        plotUid: plot.uid,
-        plotNo: plot.plotNo,
-        type: 'payment',
+      // Recorded through the customer so it shows on their profile, in Payments and on this plot
+      const saved = await recordLeadPayment(payLeadId, {
+        paymentFor: payFor,
         amount,
+        amountFormatted: formatRupees(amount),
         mode: payment.mode,
-        referenceNo: payment.referenceNo,
+        referenceNo: payment.referenceNo.trim(),
         paidOn: payment.paidOn,
-        note: payment.note,
-        documentIds: payDocs,
+        note: payment.note.trim(),
         status: payment.status,
-        // the buyer's lead, so the payment belongs to that customer
-        leadId: plot.booking?.leadId || booking.leadId || undefined,
-        // Same id on a repeated submit: the server returns the first entry instead of a second one
+        propertyId: propId,
+        plotUid: plot.uid,
+        plotNo: String(plot.plotNo),
+        phase: plot.phase,
+        documentIds: payDocs,
+        moveLeadToWon: false,
+        sendWhatsApp: false,
+        sendEmail: false,
+        // Same id on a repeated submit: the server returns the first payment instead of a second one
         clientRequestId: payRequestId,
         actor,
       })
-      const paymentId = saved?.activity?.id
+      const paymentId = saved?.payment?.id
       // Only after the payment is saved, and only through the channels the user ticked
       if (sharing && paymentId) {
         await sender.send({
           documentIds: payDocs,
           channels: payChannels,
-          recipient: { type: 'booking' },
+          recipient: { type: 'lead', leadId: payLeadId },
           propertyId: propId,
           plotUid: plot.uid,
           plotNo: plot.plotNo,
@@ -1050,7 +1063,23 @@ function PlotPanel({ property, plot, isNew, phaseName, existingPlots, onSavePlot
 
             <form onSubmit={handlePaymentSubmit} className="rounded-xl border border-slate-200 p-4 space-y-3">
               <p className="text-xs font-bold text-slate-800 uppercase tracking-wider">Record a payment</p>
+              <p className="text-[11px] text-slate-500">For Plot {plot.plotNo}, {property.name}. It is added to the customer's payments too.</p>
+              <SearchSelect
+                label="Customer"
+                required
+                value={payLeadId}
+                onChange={(v) => setPayLeadId(v || '')}
+                options={(allLeads || []).map((l) => ({ value: l.id, label: l.name, sub: [l.phone, l.property && l.property !== 'General Enquiry' ? l.property : null].filter(Boolean).join(' · ') }))}
+                placeholder={allLeads ? 'Search customers by name or phone' : 'Loading customers…'}
+                emptyText="No matching customer. Add them as a lead first."
+              />
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="pm-for" className={labelCls}>Payment for</label>
+                  <select id="pm-for" className={inputCls} value={payFor} onChange={(e) => setPayFor(e.target.value)}>
+                    {['Token advance', 'Booking advance', 'Part payment', 'Full payment', 'Registration advance'].map((o) => <option key={o} value={o}>{o}</option>)}
+                  </select>
+                </div>
                 <div>
                   <label htmlFor="pm-amt" className={labelCls}>Amount *</label>
                   <input id="pm-amt" className={inputCls} value={payment.amount} onChange={setP('amount')} required placeholder="e.g. 500000" inputMode="decimal" />
@@ -1077,7 +1106,7 @@ function PlotPanel({ property, plot, isNew, phaseName, existingPlots, onSavePlot
                 </div>
                 <div>
                   <label htmlFor="pm-note" className={labelCls}>Note</label>
-                  <input id="pm-note" className={inputCls} value={payment.note} onChange={setP('note')} placeholder="e.g. Token advance" />
+                  <input id="pm-note" className={inputCls} value={payment.note} onChange={setP('note')} placeholder="Optional" />
                 </div>
               </div>
               <div className="space-y-2">
@@ -1096,19 +1125,22 @@ function PlotPanel({ property, plot, isNew, phaseName, existingPlots, onSavePlot
                 />
                 {payDocs.length > 0 && canShareDocs && (
                   <div className="space-y-2">
-                    <p className="text-xs font-semibold text-slate-600">Send with the payment confirmation to {booking.buyerName || plot?.booking?.buyerName || 'the buyer'}</p>
-                    {booking.buyerName || plot?.booking?.buyerName ? (
+                    <p className="text-xs font-semibold text-slate-600">Send with the payment confirmation to {(allLeads || []).find((l) => l.id === payLeadId)?.name || 'the customer'}</p>
+                    {payLeadId ? (
                       <>
                         <ShareChannelPicker
                           config={shareConfig}
-                          recipient={{ name: booking.buyerName || plot?.booking?.buyerName, phone: booking.phone || plot?.booking?.phone, email: booking.email || plot?.booking?.email }}
+                          recipient={(() => {
+                            const l = (allLeads || []).find((x) => x.id === payLeadId)
+                            return { name: l?.name, phone: l?.phone, email: l?.email }
+                          })()}
                           channels={payChannels}
                           onChange={setPayChannels}
                         />
                         <ConsentNote />
                       </>
                     ) : (
-                      <p className="text-[11px] text-amber-700">Save the buyer in the Booking tab to send documents. The selected documents are still saved with the payment.</p>
+                      <p className="text-[11px] text-amber-700">Choose the customer above to send documents. The selected documents are still saved with the payment.</p>
                     )}
                   </div>
                 )}
@@ -1160,7 +1192,8 @@ function PlotPanel({ property, plot, isNew, phaseName, existingPlots, onSavePlot
                                 const ok = await confirm({ title: 'Delete payment', message: `Delete the payment of ${formatRupees(p.amount)}?`, confirmText: 'Delete payment', cancelText: 'Cancel', type: 'danger' })
                                 if (!ok) return
                                 try {
-                                  await deletePlotEntry(p.id, actor)
+                                  if (p.paymentId) await deletePayment(p.paymentId)
+                                  else await deletePlotEntry(p.id, actor)
                                   onShowToast?.('Payment deleted', 'info')
                                   await loadHistory()
                                 } catch (err) {
@@ -1180,7 +1213,8 @@ function PlotPanel({ property, plot, isNew, phaseName, existingPlots, onSavePlot
                 </ul>
               )}
             </div>
-            {editPay && <PlotPaymentEdit payment={editPay} onClose={() => setEditPay(null)} onSaved={() => loadHistory()} />}
+            {editPay && editPay.paymentId && <EditPaymentModal payment={{ id: editPay.paymentId, amount: editPay.amount, paidOn: String(editPay.paidOn || editPay.date || '').slice(0, 10), paymentFor: editPay.paymentFor, mode: editPay.mode, referenceNo: editPay.referenceNo, status: editPay.status, note: '', leadName: editPay.customerName, propertyId: propId, plotUid: plot.uid, plotNo: String(plot.plotNo), phase: plot.phase }} properties={[property]} onClose={() => setEditPay(null)} onSaved={() => loadHistory()} />}
+            {editPay && !editPay.paymentId && <PlotPaymentEdit payment={editPay} onClose={() => setEditPay(null)} onSaved={() => loadHistory()} />}
           </>
         )}
 

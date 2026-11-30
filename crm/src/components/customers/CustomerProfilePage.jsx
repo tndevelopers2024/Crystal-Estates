@@ -4,7 +4,6 @@ import {
   ArrowLeft,
   Phone,
   Mail,
-  MessageCircle,
   Pencil,
   Archive,
   ArchiveRestore,
@@ -21,7 +20,9 @@ import {
   ExternalLink,
   MoreHorizontal,
   History,
+  FileSpreadsheet,
 } from 'lucide-react'
+import WhatsAppIcon from '../common/WhatsAppIcon'
 import {
   fetchCustomer,
   updateCustomer,
@@ -37,6 +38,9 @@ import { useDialog } from '../../context/DialogContext'
 import { useAuth } from '../../context/AuthContext'
 import ReferralPanel from '../brokers/ReferralPanel'
 import { PaymentStatusBadge } from '../leads/LeadMoney'
+import { useDocumentSender } from '../documents/PlotDocumentSharing'
+import { downloadServerExcel } from '../../lib/exportApi'
+import { guessFromLead } from '../common/CustomerPlotPicker'
 import { customerOwner, leadOwner } from '../../lib/brokersApi'
 import SidePanel from '../common/SidePanel'
 import { CustomerDetailsForm, ActivityForm, CustomerPaymentFields } from './CustomerForms'
@@ -149,6 +153,7 @@ export default function CustomerProfilePage({ properties = [], onShowToast }) {
   const [activityForm, setActivityForm] = useState(null) // null | {} (new) | activity (edit)
   const [paymentForm, setPaymentForm] = useState(null) // null | 'new' | payment
   const [savingPayment, setSavingPayment] = useState(false)
+  const sender = useDocumentSender()
   const [filter, setFilter] = useState('all')
 
   const load = useCallback(async () => {
@@ -214,6 +219,18 @@ export default function CustomerProfilePage({ properties = [], onShowToast }) {
     return out
   }, [filtered])
 
+  // New payments start on the plot of the customer's latest payment, else the plot their lead names
+  const defaultPaymentTarget = useMemo(() => {
+    const last = (data?.payments || []).find((p) => p.propertyId && p.plotNo)
+    if (last) return { propertyId: last.propertyId, plotUid: last.plotUid || '', plotNo: last.plotNo, phase: last.phase || '' }
+    for (const l of data?.leads || []) {
+      const g = guessFromLead(l, properties)
+      if (g.plotNo) return g
+    }
+    const l = (data?.leads || []).find((x) => x.propertyId)
+    return l ? { propertyId: l.propertyId, plotUid: '', plotNo: '', phase: '' } : null
+  }, [data, properties])
+
   const propertyName = (pid, fallback) => data?.properties?.find((p) => p.id === pid)?.name || fallback
 
   const saveDetails = async (values) => {
@@ -223,15 +240,31 @@ export default function CustomerProfilePage({ properties = [], onShowToast }) {
     await load()
   }
 
-  const saveCustomerPayment = async (payload) => {
+  const saveCustomerPayment = async (payload, share) => {
     setSavingPayment(true)
     try {
       if (payload.id) {
         await updateCustomerPayment(customer.id, payload.id, payload)
         onShowToast?.('Payment updated', 'success')
       } else {
-        await addCustomerPayment(customer.id, payload)
+        const res = await addCustomerPayment(customer.id, { ...payload, clientRequestId: undefined })
         onShowToast?.('Payment recorded', 'success')
+        // Only after the payment is saved, and only through the channels that were ticked
+        if (share?.channels?.length && share?.documentIds?.length && res?.payment?.id) {
+          const results = await sender.send({
+            documentIds: share.documentIds,
+            channels: share.channels,
+            recipient: { type: 'customer', customerId: customer.id },
+            propertyId: payload.propertyId,
+            plotUid: payload.plotUid,
+            plotNo: payload.plotNo,
+            phase: payload.phase,
+            paymentId: res.payment.id,
+            idempotencyKey: `payment:${res.payment.id}`,
+          })
+          if (results?.every((r) => r.status === 'sent')) onShowToast?.('Documents sent', 'success')
+          else onShowToast?.('The payment is saved, but the documents could not be sent. Try again from Documents.', 'error')
+        }
       }
       setPaymentForm(null)
       await load()
@@ -373,7 +406,7 @@ export default function CustomerProfilePage({ properties = [], onShowToast }) {
               rel="noreferrer"
               className="inline-flex items-center gap-1.5 px-3 py-2 border border-slate-200 rounded-xl text-sm font-semibold text-[#16A34A] hover:bg-emerald-50 no-underline"
             >
-              <MessageCircle className="w-4 h-4" /> WhatsApp
+              <WhatsAppIcon className="w-4 h-4" /> WhatsApp
             </a>
           )}
           {customer.email && (
@@ -383,6 +416,20 @@ export default function CustomerProfilePage({ properties = [], onShowToast }) {
           )}
           <button type="button" onClick={() => setActivityForm({})} className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#0F3D2E] hover:bg-[#16533D] text-white rounded-xl text-sm font-bold">
             <Plus className="w-4 h-4" /> Log activity
+          </button>
+          <button
+            type="button"
+            onClick={async () => {
+              try {
+                const name = await downloadServerExcel(`/api/customers/export?ids=${encodeURIComponent(customer.id)}`, 'Customer.xlsx')
+                onShowToast?.(`Downloaded ${name}`, 'success')
+              } catch (err) {
+                onShowToast?.(err.message, 'error')
+              }
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-2 border border-slate-200 rounded-xl text-sm font-semibold text-slate-700 hover:bg-slate-50"
+          >
+            <FileSpreadsheet className="w-4 h-4" /> Export
           </button>
           <button type="button" onClick={() => setEditOpen(true)} className="inline-flex items-center gap-1.5 px-3 py-2 border border-slate-200 rounded-xl text-sm font-semibold text-slate-700 hover:bg-slate-50">
             <Pencil className="w-4 h-4" /> Edit
@@ -523,6 +570,10 @@ export default function CustomerProfilePage({ properties = [], onShowToast }) {
             {paymentForm && (
               <div className="mb-4">
                 <CustomerPaymentFields
+                  properties={properties}
+                  allowDocuments
+                  recipient={{ name: customer.name, phone: customer.phone, email: customer.email }}
+                  defaultTarget={defaultPaymentTarget}
                   key={paymentForm === 'new' ? 'new' : paymentForm.id}
                   initial={paymentForm === 'new' ? null : paymentForm}
                   saving={savingPayment}

@@ -2,7 +2,6 @@ import React, { useState } from 'react'
 import {
   Clock,
   Phone,
-  MessageCircle,
   Calendar,
   Check,
   Plus,
@@ -10,6 +9,7 @@ import {
   ChevronRight,
   ExternalLink,
 } from 'lucide-react'
+import WhatsAppIcon from '../common/WhatsAppIcon'
 import ScheduleFollowUpModal from '../leads/ScheduleFollowUpModal'
 import LeadDrawer from '../leads/LeadDrawer'
 
@@ -347,7 +347,7 @@ export default function FollowUpsView({
                           className="p-1.5 bg-white hover:bg-emerald-50 border border-slate-200/90 hover:border-emerald-200 rounded-lg text-emerald-600 transition shadow-2xs"
                           title="Open WhatsApp chat"
                         >
-                          <MessageCircle className="w-3.5 h-3.5 text-[#25D366]" />
+                          <WhatsAppIcon className="w-3.5 h-3.5 text-[#25D366]" />
                         </a>
 
                         {/* +1 day snooze */}

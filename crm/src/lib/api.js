@@ -704,6 +704,19 @@ export async function deleteDocument(id) {
   return data
 }
 
+/** Record that a document was handed to the customer (kept in the plot's history and the customer's timeline). */
+export async function logDocumentShared(id, channel) {
+  try {
+    await fetch(getApiUrl(`/api/documents/${encodeURIComponent(id)}/shared`), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ channel }),
+    })
+  } catch {
+    /* the share itself already happened; logging is best effort */
+  }
+}
+
 /** Customer-facing link for a saved document */
 export function getDocumentShareUrl(doc) {
   return getApiUrl(`/api/documents/${encodeURIComponent(doc.id)}/view?t=${encodeURIComponent(doc.token)}`)

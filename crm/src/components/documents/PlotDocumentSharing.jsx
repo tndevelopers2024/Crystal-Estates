@@ -7,13 +7,14 @@ import {
   AlertCircle,
   CheckCircle2,
   XCircle,
-  MessageCircle,
   Mail,
+  Link2,
   FolderOpen,
   RotateCcw,
   History,
   Info,
 } from 'lucide-react'
+import WhatsAppIcon from '../common/WhatsAppIcon'
 import { PreviewModal, usePlotDocuments } from '../properties/PlotDocuments'
 import { fetchShareConfig, fetchShareHistory, sendPlotDocuments, formatBytes } from '../../lib/plotDocumentsApi'
 
@@ -133,7 +134,7 @@ export function ShareChannelPicker({ config, recipient, channels, onChange, disa
     {
       id: 'whatsapp',
       label: 'WhatsApp',
-      icon: MessageCircle,
+      icon: WhatsAppIcon,
       contact: recipient?.phone,
       missing: 'No WhatsApp number on record',
       ready: config?.whatsapp?.configured && config?.whatsapp?.publicLinks,
@@ -276,8 +277,8 @@ export function ShareHistory({ filter, refreshKey, title = 'Sharing history', co
       ) : (
         <ul className="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white">
           {shares.map((s) => {
-            const ok = s.status === 'sent'
-            const Icon = s.channel === 'email' ? Mail : MessageCircle
+            const ok = s.status === 'sent' || s.status === 'shared'
+            const Icon = s.channel === 'email' ? Mail : s.channel === 'link' ? Link2 : WhatsAppIcon
             return (
               <li key={s.id} className="px-3 py-2.5 flex items-start gap-2.5">
                 <span className={`w-7 h-7 rounded-lg grid place-items-center shrink-0 ${ok ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-600'}`}>
@@ -294,7 +295,7 @@ export function ShareHistory({ filter, refreshKey, title = 'Sharing history', co
                   {!ok && s.error && <p className="text-[11px] text-rose-600 mt-0.5">{s.error}</p>}
                 </div>
                 <div className="text-right shrink-0">
-                  <p className={`text-[11px] font-bold ${ok ? 'text-emerald-700' : 'text-rose-600'}`}>{ok ? 'Sent' : 'Failed'}</p>
+                  <p className={`text-[11px] font-bold ${ok ? 'text-emerald-700' : 'text-rose-600'}`}>{s.status === 'shared' ? 'Link shared' : ok ? 'Sent' : 'Failed'}</p>
                   <p className="text-[10.5px] text-slate-400">{fmtDateTime(s.sentAt || s.createdAt)}</p>
                 </div>
               </li>
