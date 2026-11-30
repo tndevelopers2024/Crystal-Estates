@@ -560,6 +560,11 @@ body.l3d-open .pv-fab-wrap { display: none !important; }
 .l3d-place-desc { margin: 8px 0 0; font-size: 13px; line-height: 1.5; color: var(--text); white-space: pre-line; }
 
 /* Pick mode (embedded in the CRM) */
+.l3d.is-picking {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+}
 .l3d-pickbar {
   position: absolute;
   left: 50%;
@@ -567,6 +572,9 @@ body.l3d-open .pv-fab-wrap { display: none !important; }
   transform: translateX(-50%);
   max-width: calc(100% - 2 * var(--gap));
   padding: 10px 16px;
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
   font-size: 13px;
   font-weight: 600;
   text-align: center;

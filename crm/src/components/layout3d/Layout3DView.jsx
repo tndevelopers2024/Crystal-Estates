@@ -502,9 +502,16 @@ export default function Layout3DView({
 
       {pickMode && (
         <div className="l3d-glass l3d-pickbar" role="status">
-          {draft && Number.isFinite(draft.x)
-            ? `Position set (${draft.x}, ${draft.y}) — click again to move marker`
-            : `Click on the 3D layout where ${draft?.name || 'the place'} is`}
+          <span>
+            {draft && Number.isFinite(draft.x)
+              ? `Position set (${draft.x}, ${draft.y}) — click again to move marker`
+              : `Click on the 3D layout where ${draft?.name || 'the place'} is`}
+          </span>
+          {draft && Number.isFinite(draft.x) && onClose && (
+            <button type="button" onClick={onClose} className="l3d-btn l3d-btn--gold" style={{ padding: '6px 14px', fontSize: 12 }}>
+              Save position
+            </button>
+          )}
         </div>
       )}
 
