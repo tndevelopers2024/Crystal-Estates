@@ -7,6 +7,7 @@ import { updateLeadPayment, deletePayment } from '../../lib/api'
 import { LandModal, Field, TextInput, NumberInput, SelectInput, FormError, inr, fmtDate } from '../land/LandKit'
 import { Badge, btnGhost, btnPrimary } from '../common/PageKit'
 import ProjectPlotPicker, { hasPlot, resolveTarget } from '../common/ProjectPlotPicker'
+import ReceiptButtons from '../common/ReceiptButtons'
 
 export const PAYMENT_STATUSES = ['Received', 'Pending clearance', 'Failed']
 const STATUS_TONE = { Received: 'green', 'Pending clearance': 'amber', Failed: 'rose' }
@@ -201,6 +202,7 @@ export default function LeadPayments({ lead, canEdit, onRecord, onSaveAgreedPric
               </div>
               <div className="flex items-center gap-0.5 shrink-0">
                 <span className="text-[11px] text-slate-500 mr-1">{p.paidOn ? fmtDate(p.paidOn) : p.date}</span>
+                <ReceiptButtons paymentId={p.id} />
                 {canEdit && (
                   <>
                     <button type="button" onClick={() => setEdit({ ...p, leadName: lead.name })} className="p-1.5 rounded-lg text-slate-400 hover:text-[#0F3D2E] hover:bg-slate-100" aria-label={`Edit payment of ${inr(p.amount)}`}>

@@ -32,7 +32,7 @@ export function resolveMediaUrl(src) {
   if (!src || typeof src !== 'string') return ''
   if (/^(https?:|data:|blob:)/i.test(src)) return src
   const clean = src.startsWith('/') ? src : `/${src}`
-  if (/^\/(plots|images\/plots|uploads|documents)\//i.test(clean)) return getApiUrl(clean)
+  if (/^\/(plots|images\/plots|uploads|documents|api\/media)\//i.test(clean)) return getApiUrl(clean)
   return clean
 }
 

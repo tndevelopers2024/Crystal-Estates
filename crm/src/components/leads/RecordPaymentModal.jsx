@@ -7,6 +7,8 @@ import { useOptions } from '../../hooks/useOptions'
 import { ensurePlotUids, formatRupees, parseRupees, statusGroup } from '../../lib/plotUtils'
 import { PaymentDocumentSection, ShareResults, useDocumentSender } from '../documents/PlotDocumentSharing'
 import { newRequestKey } from '../../lib/plotDocumentsApi'
+import PlotStatusCard from '../common/PlotStatusCard'
+import ReceiptButtons from '../common/ReceiptButtons'
 
 const DEFAULT_FOR = ['Token advance', 'Booking advance', 'Part payment', 'Full payment', 'Registration advance']
 const DEFAULT_MODES = ['UPI', 'Bank Transfer / RTGS / NEFT', 'Cheque', 'Cash', 'Credit / Debit Card']
@@ -322,6 +324,8 @@ function RecordPaymentForm({ lead, properties = [], onClose, onSavePayment }) {
               emptyText="This project has no plots yet"
             />
           </div>
+
+          <PlotStatusCard propertyId={target.propertyId} plotUid={target.plotUid} plotNo={target.plotNo} phase={target.phase} />
 
           {/* Documents of the selected plot */}
           {target.propertyId && (

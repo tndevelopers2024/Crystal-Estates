@@ -1,5 +1,6 @@
 import React, { useMemo } from 'react'
 import SearchSelect from './SearchSelect'
+import PlotStatusCard from './PlotStatusCard'
 import { ensurePlotUids, statusGroup } from '../../lib/plotUtils'
 
 /** Pick the customer's project and plot from their lead record, when it names them. */
@@ -106,6 +107,7 @@ export default function CustomerPlotPicker({ leads = [], properties = [], value,
         clearable={!requirePlot}
         emptyText="This project has no plots yet"
       />
+      <PlotStatusCard className="sm:col-span-2" propertyId={value.propertyId} plotUid={value.plotUid} plotNo={value.plotNo} phase={value.phase} />
     </div>
   )
 }

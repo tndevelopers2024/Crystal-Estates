@@ -219,7 +219,7 @@ test('Excel export of customers: everything about each customer, one or several'
 
   const all = await load({})
   assert.ok(all.filename.startsWith('Customers-') && all.filename.endsWith('.xlsx'))
-  assert.deepEqual(all.wb.worksheets.map((w) => w.name), ['Summary', 'Profile', 'Plots & projects', 'Payments', 'Site visits', 'Activity log', 'Brokers', 'Commission payments', 'Documents', 'Sharing history', 'Leads'])
+  assert.deepEqual(all.wb.worksheets.map((w) => w.name), ['Payment statement', 'Summary', 'Profile', 'Plots & projects', 'Payments', 'Site visits', 'Activity log', 'Brokers', 'Commission payments', 'Documents', 'Sharing history', 'Leads'])
   const headers = all.wb.getWorksheet('Summary').getRow(4).values.slice(1)
   assert.ok(['Customer', 'Received (₹)', 'Pending (₹)', 'Site visits', 'Times shared'].every((h) => headers.includes(h)))
   assert.equal(all.wb.getWorksheet('Summary').views[0].state, 'frozen')

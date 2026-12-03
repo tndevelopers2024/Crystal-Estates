@@ -41,6 +41,7 @@ import {
   deletePlotEntry,
   recordLeadPayment,
   deletePayment,
+  bookPlot,
 } from '../../lib/api'
 import {
   canonicalLayoutSlug,
@@ -67,6 +68,8 @@ import { bookingOwner } from '../../lib/brokersApi'
 import { PlotDocumentChecklist, ShareChannelPicker, ShareResults, ConsentNote, useDocumentSender, useShareConfig } from '../documents/PlotDocumentSharing'
 import { newRequestKey } from '../../lib/plotDocumentsApi'
 import Layout3DView from '../layout3d/Layout3DView'
+import ReceiptButtons from '../common/ReceiptButtons'
+import PlotStatusCard, { PlotPayBadge, usePlotLedger, findLedgerPlot } from '../common/PlotStatusCard'
 
 const STATUSES = [
   { id: 'Available', fill: '#67E8F9', stroke: '#0284C7', chip: 'bg-sky-50 text-sky-700 border-sky-200' },
@@ -246,7 +249,7 @@ function LayoutMap({ plots, viewBox, backgroundUrl, selectedUid, onSelect, highl
 }
 
 /* ─────────────────────────── Plot list ─────────────────────────── */
-function PlotList({ plots, selectedUid, onSelect }) {
+function PlotList({ plots, selectedUid, onSelect, ledger = [] }) {
   if (plots.length === 0) {
     return (
       <div className="p-10 text-center">
@@ -259,6 +262,7 @@ function PlotList({ plots, selectedUid, onSelect }) {
     <ul className="divide-y divide-slate-100">
       {plots.map((p) => {
         const isSel = p.uid === selectedUid
+        const money = findLedgerPlot(ledger, { plotUid: p.uid, plotNo: p.plotNo, phase: p.phase })
         return (
           <li key={p.uid}>
             <button
@@ -276,7 +280,11 @@ function PlotList({ plots, selectedUid, onSelect }) {
                   <span className="block text-xs font-semibold text-slate-700 truncate">{p.booking.buyerName}</span>
                 )}
               </span>
-              <StatusChip status={p.status} />
+              <span className="flex flex-col items-end gap-1 shrink-0">
+                <StatusChip status={p.status} />
+                {money && money.paid > 0 && <PlotPayBadge status={money.status} />}
+                {money && money.paid > 0 && money.balance > 0 && <span className="text-[10.5px] font-semibold text-rose-700 tabular-nums">{formatRupees(money.balance)} due</span>}
+              </span>
             </button>
           </li>
         )
@@ -372,11 +380,14 @@ const EMPTY_DETAILS = {
   svgPath: '',
 }
 
-function PlotPanel({ property, plot, isNew, phaseName, existingPlots, onSavePlot, onDeletePlot, onBookingSaved, onClose, actor, onShowToast }) {
+function PlotPanel({ property, plot, isNew, phaseName, existingPlots, onSavePlot, onDeletePlot, onBookingSaved, onMoneyChanged, onClose, actor, onShowToast }) {
   const { confirm } = useDialog()
   const [tab, setTab] = useState('edit')
   const [details, setDetails] = useState(EMPTY_DETAILS)
   const [booking, setBooking] = useState({})
+  const [advance, setAdvance] = useState({ amount: '', mode: 'Bank Transfer / RTGS / NEFT', referenceNo: '', paidOn: new Date().toISOString().slice(0, 10) })
+  const [bookRequestId, setBookRequestId] = useState(() => newRequestKey('book'))
+  const [moneyTick, setMoneyTick] = useState(0)
   const [payment, setPayment] = useState({ amount: '', mode: 'Bank transfer', referenceNo: '', paidOn: new Date().toISOString().slice(0, 10), note: '', status: 'Received' })
   const [editPay, setEditPay] = useState(null)
   const [payLeadId, setPayLeadId] = useState('')
@@ -385,6 +396,12 @@ function PlotPanel({ property, plot, isNew, phaseName, existingPlots, onSavePlot
   const [note, setNote] = useState('')
   const [history, setHistory] = useState({ activities: [], legacyPayments: [], relatedLeads: [] })
   const [historyLoading, setHistoryLoading] = useState(false)
+  // whenever the plot's history reloads, its payment position may have changed
+  useEffect(() => {
+    setMoneyTick((n) => n + 1)
+    onMoneyChanged?.()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [history])
   const [error, setError] = useState(null)
   const [saving, setSaving] = useState(false)
 
@@ -587,6 +604,31 @@ function PlotPanel({ property, plot, isNew, phaseName, existingPlots, onSavePlot
     setError(null)
     setSaving(true)
     try {
+      // With an advance, the server saves the booking, the customer and the payment together
+      if (String(advance.amount).trim()) {
+        const total = parseRupees(booking.totalPrice) ?? parseRupees(plot.price)
+        if (!total) throw new Error('Enter the total plot amount before taking an advance.')
+        const amount = parseRupees(advance.amount)
+        if (!amount || amount <= 0) throw new Error('Enter a valid advance amount.')
+        const done = await bookPlot({
+          propertyId: propId,
+          plotUid: plot.uid,
+          plotNo: String(plot.plotNo),
+          phase: plot.phase,
+          booking: { ...booking, totalPrice: total },
+          advance: { ...advance, amount },
+          clientRequestId: bookRequestId,
+        })
+        onBookingSaved?.(plot, done.booking || booking)
+        // Show what was saved (agreed total, linked customer), so saving again keeps it
+        setBooking({ ...(done.booking || booking) })
+        if (statusGroup(plot.status) === 'Available') await onSavePlot({ ...plot, status: 'Booked', updatedAt: new Date().toISOString() })
+        setAdvance((a) => ({ ...a, amount: '', referenceNo: '' }))
+        setBookRequestId(newRequestKey('book'))
+        onShowToast?.(`Plot ${plot.plotNo} booked with an advance of ${formatRupees(amount)}`, 'success')
+        await loadHistory()
+        return
+      }
       // Buyer details are stored privately (plot_bookings), not on public plot data
       const res = await savePlotBooking({
         propertyId: propId,
@@ -937,6 +979,7 @@ function PlotPanel({ property, plot, isNew, phaseName, existingPlots, onSavePlot
         {/* Booking */}
         {tab === 'booking' && !isNew && (
           <>
+          <PlotStatusCard className="mb-4" propertyId={propId} plotUid={plot.uid} plotNo={String(plot.plotNo)} phase={plot.phase} refreshKey={moneyTick} />
           <form onSubmit={handleBookingSubmit} className="space-y-4">
             {history.relatedLeads.length > 0 && (
               <div className="rounded-xl border border-sky-200 bg-sky-50 p-3 text-xs text-sky-900">
@@ -999,7 +1042,7 @@ function PlotPanel({ property, plot, isNew, phaseName, existingPlots, onSavePlot
                 </div>
               </div>
               <div>
-                <label htmlFor="pb-total" className={labelCls}>Agreed total price</label>
+                <label htmlFor="pb-total" className={labelCls}>Total plot amount (agreed)</label>
                 <div className="relative">
                   <IndianRupee className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input id="pb-total" className={`${inputCls} pl-9`} value={booking.totalPrice || ''} onChange={setB('totalPrice')} placeholder="e.g. 4200000 or 42 Lakhs" />
@@ -1010,10 +1053,44 @@ function PlotPanel({ property, plot, isNew, phaseName, existingPlots, onSavePlot
                 <textarea id="pb-notes" rows={3} className={inputCls} value={booking.notes || ''} onChange={setB('notes')} placeholder="Token terms, registration date, loan details…" />
               </div>
             </div>
+            <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-4 space-y-3">
+              <p className="text-xs font-bold text-slate-800 uppercase tracking-wider">Advance paid now <span className="font-medium normal-case text-slate-400">(optional)</span></p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="pb-adv" className={labelCls}>Advance amount (₹)</label>
+                  <input id="pb-adv" inputMode="decimal" className={inputCls} value={advance.amount} onChange={(e) => setAdvance((a) => ({ ...a, amount: e.target.value }))} placeholder="e.g. 50000" />
+                </div>
+                <div>
+                  <label htmlFor="pb-adv-mode" className={labelCls}>Payment method</label>
+                  <select id="pb-adv-mode" className={inputCls} value={advance.mode} onChange={(e) => setAdvance((a) => ({ ...a, mode: e.target.value }))}>
+                    {['Bank Transfer / RTGS / NEFT', 'UPI', 'Cheque', 'Cash', 'Credit / Debit Card'].map((m) => <option key={m} value={m}>{m}</option>)}
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="pb-adv-ref" className={labelCls}>Reference no.</label>
+                  <input id="pb-adv-ref" className={inputCls} value={advance.referenceNo} onChange={(e) => setAdvance((a) => ({ ...a, referenceNo: e.target.value }))} />
+                </div>
+                <div>
+                  <label htmlFor="pb-adv-date" className={labelCls}>Paid on</label>
+                  <input id="pb-adv-date" type="date" className={inputCls} value={advance.paidOn} onChange={(e) => setAdvance((a) => ({ ...a, paidOn: e.target.value }))} />
+                </div>
+              </div>
+              {(() => {
+                const total = parseRupees(booking.totalPrice) ?? parseRupees(plot.price)
+                const adv = parseRupees(advance.amount) || 0
+                if (!total) return <p className="text-[11px] text-slate-500">Enter the total plot amount to see the balance.</p>
+                const rest = total - received - adv
+                return (
+                  <p className={`text-xs font-semibold ${rest < 0 ? 'text-rose-700' : 'text-slate-700'}`}>
+                    Total {formatRupees(total)} · already received {formatRupees(received)} · this advance {formatRupees(adv)} · {rest < 0 ? 'more than the balance' : `balance after saving ${formatRupees(rest)}`}
+                  </p>
+                )
+              })()}
+            </div>
             <div className="flex justify-end">
               <button type="submit" disabled={saving} className="inline-flex items-center gap-1.5 px-5 py-2.5 bg-[#0F3D2E] hover:bg-[#16533D] text-white text-sm font-bold rounded-xl disabled:opacity-50">
                 {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
-                Save booking
+                {String(advance.amount).trim() ? 'Book & record advance' : 'Save booking'}
               </button>
             </div>
             <p className="text-[11px] text-slate-400">Saving a booking on an available plot marks it Booked. Every change is kept in History.</p>
@@ -1040,18 +1117,7 @@ function PlotPanel({ property, plot, isNew, phaseName, existingPlots, onSavePlot
         {/* Payments */}
         {tab === 'payments' && !isNew && (
           <>
-            <div className="grid grid-cols-3 gap-2">
-              {[
-                ['Agreed price', agreed != null ? formatRupees(agreed) : 'Not set', 'text-slate-900'],
-                ['Received', formatRupees(received), 'text-emerald-700'],
-                ['Balance', balance != null ? formatRupees(balance) : '—', balance ? 'text-rose-700' : 'text-slate-900'],
-              ].map(([k, v, cls]) => (
-                <div key={k} className="rounded-xl border border-slate-200 p-3">
-                  <p className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">{k}</p>
-                  <p className={`text-sm sm:text-base font-bold mt-0.5 ${cls}`}>{v}</p>
-                </div>
-              ))}
-            </div>
+            <PlotStatusCard propertyId={propId} plotUid={plot.uid} plotNo={String(plot.plotNo)} phase={plot.phase} refreshKey={moneyTick} />
             {agreed == null && (
               <p className="text-xs text-amber-700">Set the agreed price in the Booking tab (or a list price) to track the balance.</p>
             )}
@@ -1181,6 +1247,7 @@ function PlotPanel({ property, plot, isNew, phaseName, existingPlots, onSavePlot
                       <div className="text-right shrink-0">
                         <p className="text-xs text-slate-600">{typeof p.date === 'string' && p.date.length <= 12 ? p.date : formatDateTime(p.date)}</p>
                         <p className="text-[11px] text-slate-400">{p.source}{p.by ? ` · ${p.by}` : ''}</p>
+                        <ReceiptButtons paymentId={p.paymentId || p.id} className="justify-end mt-1" />
                         {p.editable && can('properties', 'edit') && (
                           <div className="flex justify-end gap-1 mt-1">
                             <button type="button" onClick={() => setEditPay(p)} className="p-1 rounded-md text-slate-400 hover:text-[#0F3D2E] hover:bg-slate-100" aria-label={`Edit payment of ${formatRupees(p.amount)}`}>
@@ -1262,6 +1329,8 @@ export default function PlotsPage({ property, onPropertyUpdated, onShowToast, on
   // Private booking records (buyer details), merged into plots for display only
   const [bookings, setBookings] = useState({})
   const propId = property.id || property.projectId
+  const [moneyVersion, setMoneyVersion] = useState(0)
+  const ledger = usePlotLedger(propId, moneyVersion)
   useEffect(() => {
     let active = true
     fetchPlotBookings(propId)
@@ -1559,7 +1628,7 @@ export default function PlotsPage({ property, onPropertyUpdated, onShowToast, on
               </div>
             </div>
             <div className="max-h-[480px] overflow-y-auto no-scrollbar">
-              <PlotList plots={filtered} selectedUid={selectedUid} onSelect={(uid) => { setCreating(false); setSelectedUid(uid) }} />
+              <PlotList plots={filtered} ledger={ledger.plots} selectedUid={selectedUid} onSelect={(uid) => { setCreating(false); setSelectedUid(uid) }} />
             </div>
             <p className="px-4 py-2 border-t border-slate-100 text-[11px] text-slate-400">
               Showing {filtered.length} of {plots.length} plots{phaseName ? ` in ${phaseName}` : ''}
@@ -1584,6 +1653,7 @@ export default function PlotsPage({ property, onPropertyUpdated, onShowToast, on
                 onSavePlot={handleSavePlot}
                 onDeletePlot={handleDeletePlot}
                 onBookingSaved={handleBookingSaved}
+                onMoneyChanged={() => setMoneyVersion((v) => v + 1)}
                 onClose={() => {
                   setSelectedUid(null)
                   setCreating(false)

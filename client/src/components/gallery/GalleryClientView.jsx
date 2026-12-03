@@ -55,14 +55,17 @@ function buildDynamicMedia(plots = [], staticMedia = []) {
       .map(normalizePath)
       .filter((img) => img && img !== layoutPreview && !isSvg(img) && !/layout/i.test(img))
 
-    photos.forEach((img, i) => {
+    // Titles and captions written on the CRM’s Project Gallery page
+    const metaFor = (img) => (Array.isArray(p.galleryMeta) ? p.galleryMeta.find((m) => normalizePath(m.url) === img) : null) || {}
+
+    ;(p.hasPhotos === false ? [] : photos).forEach((img, i) => {
       dynamicItems.push({
         id: `dyn-${key}-img-${i}`,
-        title: plotTitle,
+        title: metaFor(img).title || plotTitle,
         category: 'Site Photos',
         image: img,
         location: shortLoc,
-        caption: `On-ground site photograph of ${plotTitle}, ${location}.`,
+        caption: metaFor(img).caption || `On-ground site photograph of ${plotTitle}, ${location}.`,
       })
     })
 
@@ -97,9 +100,13 @@ function buildDynamicMedia(plots = [], staticMedia = []) {
     }
   })
 
+  // A picture hidden or deleted in the CRM must not come back through the curated list
+  const withdrawn = new Set(plots.flatMap((p) => [...(p.hiddenImages || []), ...(p.removedImages || [])]).map(normalizePath))
+  const curated = staticMedia.filter((m) => m.category === 'Videos' || !withdrawn.has(m.image))
+
   const seen = new Set()
   const result = []
-  ;[...dynamicItems, ...staticMedia].forEach((item) => {
+  ;[...dynamicItems, ...curated].forEach((item) => {
     if (item.image && !isSvg(item.image) && !seen.has(item.image)) {
       seen.add(item.image)
       result.push(item)

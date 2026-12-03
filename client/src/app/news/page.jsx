@@ -1,6 +1,6 @@
 import React from 'react'
 import NewsClient from './NewsClient'
-import { newsArticles } from '../../data/news'
+import { fetchNews } from '../../lib/news'
 
 export const dynamic = 'force-dynamic'
 
@@ -25,6 +25,6 @@ export const metadata = {
   },
 }
 
-export default function NewsPage() {
-  return <NewsClient initialArticles={newsArticles || []} />
+export default async function NewsPage() {
+  return <NewsClient initialArticles={await fetchNews()} />
 }

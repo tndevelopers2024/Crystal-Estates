@@ -22,6 +22,10 @@ import landRouter, { ensureLandIndexes } from './routes/land.js'
 import brokersRouter from './routes/brokers.js'
 import exportsRouter from './routes/exports.js'
 import reportsRouter from './routes/reports.js'
+import receiptsRouter from './routes/receipts.js'
+import mediaRouter from './routes/media.js'
+import newsRouter from './routes/news.js'
+import galleryRouter from './routes/gallery.js'
 import { apiPolicy } from './lib/auth.js'
 import { ensureRoles } from './lib/roles.js'
 import { testimonials } from './data/testimonials.js'
@@ -225,6 +229,10 @@ app.use('/api/land', landRouter)
 app.use('/api/brokers', brokersRouter)
 app.use('/api/exports', exportsRouter)
 app.use('/api/reports', reportsRouter)
+app.use('/api/receipts', receiptsRouter)
+app.use('/api/media', mediaRouter)
+app.use('/api/news', newsRouter)
+app.use('/api/gallery', galleryRouter)
 app.use('/api/crm-options', optionsRouter)
 app.use('/api/plots', layoutRouter)
 app.use('/api/plots/kolapakkam', kolapakkamRouter)

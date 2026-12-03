@@ -34,6 +34,7 @@ import { formatRupees, parseRupees } from '../../lib/plotUtils'
 import { PaymentDocumentSection, ShareResults, useDocumentSender } from '../documents/PlotDocumentSharing'
 import { EditPaymentModal, PaymentStatusBadge, PAYMENT_STATUSES } from '../leads/LeadMoney'
 import { newRequestKey } from '../../lib/plotDocumentsApi'
+import ReceiptButtons from '../common/ReceiptButtons'
 
 const inputCls =
   'w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-sm text-slate-800 focus:outline-none focus:border-[#0F3D2E] focus:ring-2 focus:ring-[#0F3D2E]/10 transition'
@@ -650,7 +651,7 @@ export default function PaymentsPage({ leads = [], properties = [], onShowToast,
           <>
             {/* Table on wide screens */}
             <div className="hidden md:block overflow-x-auto">
-              <table className="w-full text-sm">
+              <table className="w-full text-sm [&_td:not(:first-child)]:px-3 [&_th:not(:first-child)]:px-3">
                 <thead className="bg-slate-50 text-[11px] uppercase tracking-wider text-slate-500">
                   <tr>
                     <th className="pl-4 pr-1 py-3 w-10">
@@ -709,7 +710,8 @@ export default function PaymentsPage({ leads = [], properties = [], onShowToast,
                       <td className="px-4 py-3 text-right font-bold text-slate-900 whitespace-nowrap">{formatRupees(p.amount)}</td>
                       <td className="px-4 py-3 text-right whitespace-nowrap text-xs">{p.balance == null ? <span className="text-slate-300">—</span> : p.balance > 0 ? <span className="font-semibold text-rose-700">{formatRupees(p.balance)}</span> : <span className="font-semibold text-emerald-700">Paid</span>}</td>
                       <td className="px-4 py-3" onClick={(e) => e.stopPropagation()}>
-                        <div className="flex justify-end gap-1">
+                        <div className="flex justify-end items-center gap-1">
+                          <ReceiptButtons paymentId={p.id} />
                           {p.editKind === 'core' && (
                             <button type="button" onClick={() => setEditing(p)} className="p-2 rounded-lg text-slate-500 hover:text-[#0F3D2E] hover:bg-[#E2EDE8]" aria-label={`Edit payment from ${p.leadName}`} title="Edit">
                               <Pencil className="w-4 h-4" />
@@ -761,6 +763,7 @@ export default function PaymentsPage({ leads = [], properties = [], onShowToast,
                     </div>
                   </div>
                   <div className="mt-2 flex flex-wrap gap-2">
+                    <ReceiptButtons paymentId={p.id} labelled />
                     <button type="button" onClick={() => setSelectedPayment(p)} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 text-slate-700 text-xs font-bold">
                       <ExternalLink className="w-3.5 h-3.5" /> Details
                     </button>
@@ -768,7 +771,7 @@ export default function PaymentsPage({ leads = [], properties = [], onShowToast,
                       <Pencil className="w-3.5 h-3.5" /> Edit
                     </button>
                     <button type="button" onClick={() => shareReceipt(p)} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#E2EDE8] text-[#0F3D2E] text-xs font-bold">
-                      <Receipt className="w-3.5 h-3.5" /> Receipt
+                      <Receipt className="w-3.5 h-3.5" /> Share
                     </button>
                     <button type="button" onClick={() => handleDelete(p)} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-rose-600 text-xs font-bold hover:bg-rose-50">
                       <Trash2 className="w-3.5 h-3.5" /> Delete
@@ -831,6 +834,11 @@ export default function PaymentsPage({ leads = [], properties = [], onShowToast,
                 <p className="text-2xl font-extrabold text-slate-900 tabular-nums">{formatRupees(selectedPayment.amount)}</p>
               </div>
               <PaymentStatusBadge status={selectedPayment.status} />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-bold text-slate-500 mr-1">PDF receipt</span>
+              <ReceiptButtons paymentId={selectedPayment.id} labelled />
             </div>
 
             <dl className="grid grid-cols-2 gap-4 text-sm">

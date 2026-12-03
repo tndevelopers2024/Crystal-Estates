@@ -45,6 +45,7 @@ import { customerOwner, leadOwner } from '../../lib/brokersApi'
 import SidePanel from '../common/SidePanel'
 import { CustomerDetailsForm, ActivityForm, CustomerPaymentFields } from './CustomerForms'
 import { ACTIVITY_TYPES, STAGE_LABELS, activityType, dayLabel, fmtDate, fmtTime, initials } from './activityTypes'
+import ReceiptButtons from '../common/ReceiptButtons'
 
 const REFRESH_MS = 30000
 
@@ -600,6 +601,7 @@ export default function CustomerProfilePage({ properties = [], onShowToast }) {
                     </span>
                     <span className="flex items-center gap-1.5 shrink-0">
                       <span className="font-bold text-slate-900 tabular-nums">{formatRupees(p.amount)}</span>
+                      <ReceiptButtons paymentId={p.id} />
                       <button
                         type="button"
                         onClick={() => setPaymentForm(p)}

@@ -26,6 +26,8 @@ import SettingsView from './components/views/SettingsView'
 import LandProjectsPage from './components/land/LandProjectsPage'
 import LandProjectPage from './components/land/LandProjectPage'
 import PartiesPage from './components/land/PartiesPage'
+import NewsPage from './components/website/NewsPage'
+import GalleryPage from './components/website/GalleryPage'
 import { Lock } from 'lucide-react'
 import { useAuth } from './context/AuthContext'
 import { openFollowUps, inRange } from './lib/analytics'
@@ -212,6 +214,8 @@ export default function App() {
     if (path.startsWith('/reports')) return 'reports'
     if (path.startsWith('/payments')) return 'payments'
     if (path.startsWith('/documents')) return 'documents'
+    if (path.startsWith('/news')) return 'news'
+    if (path.startsWith('/gallery')) return 'gallery'
     if (path.startsWith('/whatsapp')) return 'whatsapp'
     if (path.startsWith('/vendors')) return 'vendors'
     if (path.startsWith('/landrecords')) return 'landrecords'
@@ -341,6 +345,16 @@ export default function App() {
         return {
           title: 'Land Records',
           subtitle: 'Land purchases, plots, customers, brokers and payments',
+        }
+      case 'news':
+        return {
+          title: 'Website News',
+          subtitle: 'Write, publish and hide the news shown on the website',
+        }
+      case 'gallery':
+        return {
+          title: 'Project Gallery',
+          subtitle: 'The pictures of each project as the website shows them',
         }
       case 'team':
         return {
@@ -645,6 +659,8 @@ export default function App() {
           <Route path="/landrecords" element={<LandProjectsPage onShowToast={showToast} />} />
           <Route path="/landrecords/:projectId" element={<LandProjectPage onShowToast={showToast} />} />
           <Route path="/vendors" element={<PartiesPage onShowToast={showToast} />} />
+          <Route path="/news" element={<NewsPage onShowToast={showToast} />} />
+          <Route path="/gallery" element={<GalleryPage onShowToast={showToast} />} />
           <Route path="/settings" element={<SettingsView onShowToast={showToast} />} />
 
           {/* WhatsApp and land modules keep their current pages */}

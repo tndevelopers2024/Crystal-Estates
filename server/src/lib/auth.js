@@ -142,6 +142,8 @@ export function ruleFor(method, p) {
   if (get && p === '/auth/roles') return PUBLIC
   if (get && /^\/plots(\/layouts|\/layout\/[^/]+|\/kolapakkam|\/[^/]+|\/[^/]+\/places)?\/?$/.test(p)) return PUBLIC
   if (m === 'POST' && p === '/visits') return PUBLIC // site-visit popup on the website
+  if (get && /^\/media\/[^/]+$/.test(p)) return PUBLIC // website pictures uploaded from the CRM
+  if (get && /^\/news(\/(?!admin)[^/]+)?\/?$/.test(p)) return PUBLIC // published news on the website
   if (get && /^\/documents\/[^/]+\/view$/.test(p)) return PUBLIC // token-protected share link
   if (get && /^\/plot-documents\/[^/]+\/shared$/.test(p)) return PUBLIC // token-protected plot file link
 
@@ -162,6 +164,14 @@ export function ruleFor(method, p) {
   if (p.startsWith('/visits')) return get ? VIEW_ANY('visits', 'leads', 'followups', 'dashboard') : EDIT_ANY('visits', 'leads', 'followups')
 
   if (p.startsWith('/customers')) return get ? VIEW_ANY('customers', 'payments', 'documents') : EDIT_ANY('customers')
+
+  // PDF receipts of payment records
+  if (p.startsWith('/receipts')) return VIEW_ANY('payments', 'customers', 'leads', 'properties', 'landrecords', 'management', 'reports')
+  // Website content managed from the CRM
+  if (p.startsWith('/news/admin') || (p.startsWith('/news') && !get)) return get ? VIEW_ANY('news') : EDIT_ANY('news')
+  if (p.startsWith('/gallery')) return get ? VIEW_ANY('gallery') : EDIT_ANY('gallery')
+  // Plot payment position, shown wherever a plot is selected
+  if (get && p === '/plot-activity/ledger') return VIEW_ANY('properties', 'payments', 'customers', 'leads', 'documents', 'followups', 'visits')
 
   // Properties, plots, layouts, nearby places
   if (p.startsWith('/plot-activity')) return get ? VIEW_ANY('properties', 'payments') : EDIT_ANY('properties', 'payments')

@@ -1,5 +1,5 @@
 import { fetchPlots } from '../lib/api'
-import { newsArticles } from '../data/news'
+import { fetchNews } from '../lib/news'
 
 export const dynamic = 'force-dynamic'
 
@@ -33,7 +33,7 @@ export default async function sitemap() {
     priority: 0.9,
   }))
 
-  const newsRoutes = newsArticles.map((art) => ({
+  const newsRoutes = (await fetchNews()).map((art) => ({
     url: `${baseUrl}/news/${art.slug}`,
     lastModified: now,
     changeFrequency: 'monthly',

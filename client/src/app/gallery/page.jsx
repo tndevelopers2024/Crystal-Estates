@@ -26,6 +26,7 @@ export const metadata = {
 }
 
 export default async function GalleryPage() {
-  const plots = await fetchPlots()
+  // Pictures are managed in the CRM, so this page always reads the current ones
+  const plots = await fetchPlots({ fresh: true })
   return <GalleryClient initialPlots={plots || []} />
 }

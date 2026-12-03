@@ -2,6 +2,8 @@ import ExcelJS from 'exceljs'
 import { today, round2, commissionAmount } from './land.js'
 import { PARTIES, BOOKINGS, parseRupees } from './brokers.js'
 import { addSheet } from './landExport.js'
+import { addStatementSheet } from './statementSheet.js'
+import { plotStatusOf } from './plotMoney.js'
 import { countsAsReceived, plotsOfListing } from './paymentLinks.js'
 import { phoneKey } from './customers.js'
 import { customerTimelineRows, leadLogRows, plotHistoryRows, brokerLogRows, visitRows, paymentRecordRows, sortHistory, commissionPaymentsFor } from './history.js'
@@ -88,7 +90,7 @@ export async function buildCustomerWorkbook(db, { ids = [], q = '', status = 'al
   const subtitle = (extra) => `Crystal Estates · ${scope}${!ids.length && q ? ` matching “${q}”` : ''} · Exported ${new Date().toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })} by ${by}${extra ? ` · ${extra}` : ''}`
   const count = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`
 
-  const rows = { plots: [], payments: [], visits: [], activity: [], docs: [], shares: [], leads: [], summary: [], profile: [], brokers: [], commissions: [] }
+  const rows = { plots: [], payments: [], visits: [], activity: [], docs: [], shares: [], leads: [], summary: [], profile: [], brokers: [], commissions: [], statement: [] }
 
   for (const c of customers) {
     const pays = payments.filter((p) => ownsPayment(c, p))
@@ -148,6 +150,39 @@ export async function buildCustomerWorkbook(db, { ids = [], q = '', status = 'al
       }
       plotLines.push(line)
       rows.plots.push(line)
+    }
+
+    // One block per plot for the payment statement (customers without a plot still get a line)
+    {
+      const onPlots = [...plotMap.values()].filter((e) => e.plotNo)
+      const covered = new Set()
+      const block = (e, mine) => {
+        const info = e ? plotInfo(e.propertyId, e.plotNo, e.plotUid) : null
+        const paid = round2(mine.filter(countsAsReceived).reduce((t, x) => t + (Number(x.amount) || 0), 0))
+        const onlyDeal = onPlots.length <= 1 ? deal : null
+        const total = parseRupees(e?.booking?.totalPrice) || (e ? onlyDeal || parseRupees(info?.price) : onlyDeal) || null
+        const area = parseFloat(String(info?.area || '').replace(/,/g, '')) || null
+        rows.statement.push({
+          name: c.name,
+          phone: c.phone,
+          project: e ? projectName(e.propertyId, e.propertyName) : [...new Set([...plotMap.values()].map((x) => projectName(x.propertyId, x.propertyName)).filter(Boolean))].join(', '),
+          plot: e ? e.plotNo : '—',
+          rate: total && area ? round2(total / area) : null,
+          area,
+          total,
+          status: e ? plotStatusOf({ rawStatus: info?.status, buyer: e.booking?.buyerName, total, paid }) : paid > 0 ? (total && paid >= total ? 'Fully Paid' : 'Partially Paid') : 'No plot yet',
+          paid,
+          balance: total != null ? round2(Math.max(total - paid, 0)) : null,
+          payments: mine.map((x) => ({ amount: Number(x.amount) || 0, paidOn: x.paidOn || x.createdAt, status: x.status || 'Received' })),
+        })
+      }
+      for (const e of onPlots) {
+        const mine = pays.filter((x) => x.plotNo && keyOf(x.propertyId, x.plotNo) === keyOf(e.propertyId, e.plotNo))
+        mine.forEach((x) => covered.add(x.id))
+        block(e, mine)
+      }
+      const loose = pays.filter((x) => !covered.has(x.id))
+      if (loose.length || !onPlots.length) block(null, loose)
     }
 
     for (const p of pays) {
@@ -360,6 +395,8 @@ export async function buildCustomerWorkbook(db, { ids = [], q = '', status = 'al
   }
 
   const dated = (header, key, type = 'date') => ({ header, key, type })
+  addStatementSheet(wb, { entries: rows.statement, subtitle: subtitle(count(customers.length, 'customer')) })
+
   addSheet(wb, {
     name: 'Summary',
     title: 'Customer summary',

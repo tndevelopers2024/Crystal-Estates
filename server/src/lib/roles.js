@@ -23,6 +23,8 @@ export const SECTIONS = [
   { id: 'payments', label: 'Payments', path: '/payments' },
   { id: 'documents', label: 'Documents', path: '/documents' },
   { id: 'whatsapp', label: 'WhatsApp', path: '/whatsapp' },
+  { id: 'news', label: 'Website news', path: '/news' },
+  { id: 'gallery', label: 'Project gallery', path: '/gallery' },
   { id: 'vendors', label: 'Vendors & landowners', path: '/vendors' },
   { id: 'landrecords', label: 'Land records', path: '/landrecords' },
   { id: 'settings', label: 'Settings', path: '/settings' },

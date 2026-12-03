@@ -1,5 +1,6 @@
 import React, { useMemo } from 'react'
 import SearchSelect from './SearchSelect'
+import PlotStatusCard from './PlotStatusCard'
 import { ensurePlotUids, statusGroup } from '../../lib/plotUtils'
 
 /** Empty project/plot choice. */
@@ -67,6 +68,7 @@ export default function ProjectPlotPicker({ properties = [], value, onChange, re
         clearable={clearable}
         emptyText="This project has no plots yet"
       />
+      <PlotStatusCard className="sm:col-span-2" propertyId={value.propertyId} plotUid={value.plotUid} plotNo={value.plotNo} phase={value.phase} />
     </div>
   )
 }

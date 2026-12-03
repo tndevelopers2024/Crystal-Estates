@@ -640,6 +640,14 @@ export async function updateLeadPayment(paymentId, patch) {
   return data
 }
 
+/** Book a plot and record the advance in one step (creates or matches the customer on the server). */
+export async function bookPlot(body) {
+  const res = await fetch(getApiUrl('/api/plot-activity/book'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok || data.success === false) throw new Error(data.error || `Could not book the plot: HTTP ${res.status}`)
+  return data
+}
+
 /** Correct or remove a payment or note entered on a plot's history. */
 export async function updatePlotEntry(entryId, patch) {
   const res = await fetch(getApiUrl(`/api/plot-activity/${encodeURIComponent(entryId)}`), { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch) })

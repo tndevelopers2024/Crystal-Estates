@@ -13,6 +13,7 @@ import {
 import { PARTIES, logBroker, readCommission } from '../lib/brokers.js'
 import { PAYMENT_STATUSES, countsAsReceived, resolvePlotLink, plotFieldsOf, mirrorPaymentToPlot, logPlotPaymentChange } from '../lib/paymentLinks.js'
 import { buildCustomerWorkbook } from '../lib/customerExport.js'
+import { overpayProblem } from '../lib/plotMoney.js'
 
 const router = Router()
 router.use(requireUser)
@@ -62,17 +63,19 @@ function readCustomerPayment(body) {
  * A customer payment always names its project and plot. Validates the whole
  * input and returns the record fields (payment + plot link + shared documents).
  */
-async function preparePayment(db, body) {
+export async function preparePayment(db, body, { excludeId = null } = {}) {
   const pr = readCustomerPayment(body)
   if (pr.error) return pr
   const pl = await resolvePlotLink(db, body || {})
   if (pl.error) return { error: pl.error }
+  const over = await overpayProblem(db, pl.link, { amount: pr.payment.amount, status: pr.payment.status, excludeId })
+  if (over) return { error: over }
   const documentIds = Array.isArray(body?.documentIds) ? body.documentIds.map((d) => clean(d, 60)).filter(Boolean).slice(0, 10) : []
   return { payment: { ...pr.payment, ...plotFieldsOf(pl.link), ...(documentIds.length ? { documentIds } : {}) } }
 }
 
 /** Save a prepared payment for a customer: payments list, the plot's history and the customer timeline. */
-async function storePayment(db, customer, prepared, actor, now = new Date()) {
+export async function storePayment(db, customer, prepared, actor, now = new Date()) {
   const paymentId = `pay-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
   const payment = {
     id: paymentId,
@@ -110,7 +113,7 @@ async function customerPaymentsFilter(customer) {
   return leadIds.length ? { $or: [{ customerId: customer.id }, { leadId: { $in: leadIds } }] } : { customerId: customer.id }
 }
 
-async function syncCustomerPaymentTotals(db, customer) {
+export async function syncCustomerPaymentTotals(db, customer) {
   const filter = await customerPaymentsFilter(customer)
   const all = await db.collection('payments').find(filter, { projection: { _id: 0, amount: 1, status: 1 } }).toArray()
   const totalPaid = Math.round(all.filter(isReceivedPayment).reduce((s, p) => s + (Number(p.amount) || 0), 0) * 100) / 100
@@ -150,7 +153,7 @@ function readProfile(body, { partial = false } = {}) {
 }
 
 /** Another customer already using this phone/email? */
-async function findDuplicate(db, { phone, email }, excludeId) {
+export async function findDuplicate(db, { phone, email }, excludeId) {
   const or = []
   const pk = phoneKey(phone)
   const ek = emailKey(email)
@@ -716,7 +719,7 @@ router.patch('/:id/payments/:paymentId', async (req, res) => {
     if (!existing) return res.status(404).json({ success: false, error: 'Payment not found' })
 
     const body = req.body || {}
-    const pr = await preparePayment(db, { ...existing, ...body })
+    const pr = await preparePayment(db, { ...existing, ...body }, { excludeId: existing.id })
     if (pr.error) return res.status(400).json({ success: false, error: pr.error })
 
     const actor = actorOf(req)

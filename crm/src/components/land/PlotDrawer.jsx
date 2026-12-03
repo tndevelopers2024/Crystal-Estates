@@ -25,6 +25,7 @@ import { Field, TextInput, NumberInput, SelectInput, FormError, SectionTitle, De
 import { BrokerSelect } from './Parties'
 import { PaymentForm } from './PaymentForms'
 import { CustomerSaleFields, saleFormFromPlot, saleBody } from './CustomerSale'
+import ReceiptButtons from '../common/ReceiptButtons'
 
 const TABS = [
   { id: 'overview', label: 'Overview' },
@@ -402,6 +403,7 @@ function PaymentList({ rows, kind, canEdit, onEdit, onDelete }) {
           </div>
           <div className="flex items-center gap-1 shrink-0">
             <span className="text-xs text-slate-500 mr-1">{fmtDate(p.date)}</span>
+            <ReceiptButtons paymentId={p.id} />
             {canEdit && (
               <>
                 <button type="button" onClick={() => onEdit(p)} className="p-1.5 rounded-lg text-slate-400 hover:text-[#0F3D2E] hover:bg-slate-100" aria-label={`Edit payment of ${inr(p.amount)}`}>

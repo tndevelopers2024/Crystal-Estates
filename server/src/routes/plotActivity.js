@@ -3,6 +3,10 @@ import { getDb } from '../config/db.js'
 import { actorOf } from '../lib/land.js'
 import { buildPlotActivityWorkbook } from '../lib/plotActivityExport.js'
 import { resolvePlotLink } from '../lib/paymentLinks.js'
+import { plotLedger, matchPlot, overpayProblem } from '../lib/plotMoney.js'
+import { parseRupees } from '../lib/brokers.js'
+import { ensureCustomerIndexes, logCustomerActivity, phoneKey, emailKey, upsertCustomerFromLead } from '../lib/customers.js'
+import { preparePayment, storePayment, syncCustomerPaymentTotals, findDuplicate } from './customers.js'
 
 /**
  * Plot-wise activity log.
@@ -393,6 +397,7 @@ router.put('/booking', async (req, res) => {
     const clean = {}
     for (const [field] of BOOKING_FIELDS) clean[field] = norm(booking[field]).slice(0, field === 'notes' ? 2000 : 200)
     if (booking.leadId) clean.leadId = norm(booking.leadId).slice(0, 80)
+    if (booking.customerId) clean.customerId = norm(booking.customerId).slice(0, 80)
 
     const db = await getDb()
     const filter = { propertyId, ...(plotUid ? { plotUid } : { plotNo: norm(plotNo), phase: phase || null }) }
@@ -433,6 +438,161 @@ router.put('/booking', async (req, res) => {
   } catch (err) {
     console.error('Error saving plot booking:', err.message)
     return res.status(500).json({ success: false, error: err.message })
+  }
+})
+
+/** GET /api/plot-activity/ledger?propertyId=… — total, paid, balance and payment status of every plot. */
+router.get('/ledger', async (req, res) => {
+  try {
+    const propertyId = norm(req.query.propertyId)
+    if (!propertyId) return res.status(400).json({ success: false, error: 'propertyId is required' })
+    const ledger = await plotLedger(await getDb(), propertyId)
+    if (!ledger) return res.status(404).json({ success: false, error: 'Project not found' })
+    return res.json({ success: true, ...ledger })
+  } catch (err) {
+    console.error('Plot ledger error:', err.message)
+    return res.status(500).json({ success: false, error: 'Could not load the plot payments.' })
+  }
+})
+
+/** Show a booked plot as Booked in the project (only moves it on from Available). */
+async function markPlotBooked(db, link) {
+  const prop = await db.collection('featured_plots').findOne({ $or: [{ id: link.propertyId }, { projectId: link.propertyId }] }, { projection: { _id: 0 } })
+  if (!prop) return
+  const same = (p, phase) =>
+    (link.plotUid && p.uid === link.plotUid) ||
+    (norm(p.plotNo).toLowerCase() === norm(link.plotNo).toLowerCase() && (!link.phase || !(p.phase || phase) || norm(p.phase || phase) === norm(link.phase)))
+  const mark = (list, phase) => list.map((p) => (same(p, phase) && /^(available)?$/i.test(norm(p.status)) ? { ...p, status: 'Booked' } : p))
+  const set = { updatedAt: new Date() }
+  if (Array.isArray(prop.plots)) set.plots = mark(prop.plots)
+  for (const key of ['layouts', 'phases']) if (Array.isArray(prop[key])) set[key] = prop[key].map((l) => (Array.isArray(l?.plots) ? { ...l, plots: mark(l.plots, l.name) } : l))
+  await db.collection('featured_plots').updateOne(prop.id ? { id: prop.id } : { projectId: prop.projectId }, { $set: set })
+}
+
+/**
+ * POST /api/plot-activity/book
+ * { propertyId, plotUid, plotNo, phase, booking: { buyerName, phone, email, bookedOn, totalPrice, notes, leadId },
+ *   advance: { amount, mode, referenceNo, paidOn, status, note }, clientRequestId }
+ * Books a plot and records the advance in one step: the buyer becomes (or is matched to) a customer,
+ * the advance is a payment of that customer on that plot, and the plot is marked Booked.
+ */
+router.post('/book', async (req, res) => {
+  try {
+    const body = req.body || {}
+    const info = body.booking || {}
+    const adv = body.advance || {}
+    const db = await getDb()
+    const pl = await resolvePlotLink(db, body)
+    if (pl.error) return res.status(400).json({ success: false, error: pl.error.replace('this payment is for', 'you are booking') })
+    const link = pl.link
+
+    const buyerName = norm(info.buyerName).slice(0, 120)
+    const phone = norm(info.phone).slice(0, 40)
+    const email = norm(info.email).slice(0, 160)
+    const total = parseRupees(info.totalPrice)
+    if (!buyerName) return res.status(400).json({ success: false, error: "Enter the buyer's name." })
+    if (!phoneKey(phone) && !emailKey(email)) return res.status(400).json({ success: false, error: 'Add the buyer’s phone number or email.' })
+    if (!(total > 0)) return res.status(400).json({ success: false, error: 'Enter the total plot amount.' })
+    const hasAdvance = norm(adv.amount) !== ''
+    const advance = hasAdvance ? Number(String(adv.amount).replace(/,/g, '')) : 0
+    if (hasAdvance && !(advance > 0)) return res.status(400).json({ success: false, error: 'Enter a valid advance amount.' })
+
+    // A repeated submit returns the first result instead of a second payment
+    const requestId = norm(body.clientRequestId).slice(0, 80)
+    if (requestId) {
+      const done = await db.collection('payments').findOne({ clientRequestId: requestId }, { projection: { _id: 0 } })
+      if (done) return res.json({ success: true, duplicate: true, payment: done, customerId: done.customerId })
+    }
+
+    const ledger = await plotLedger(db, link.propertyId)
+    const plot = matchPlot(ledger.plots, link)
+    const sameBuyer = plot?.buyer && ((phoneKey(plot.phone) && phoneKey(plot.phone) === phoneKey(phone)) || plot.buyer.toLowerCase() === buyerName.toLowerCase())
+    if (plot?.buyer && !sameBuyer) return res.status(409).json({ success: false, error: `Plot ${link.plotNo} is already booked by ${plot.buyer}.` })
+    if (/sold|block/i.test(plot?.rawStatus || '') && !plot?.buyer) return res.status(409).json({ success: false, error: `Plot ${link.plotNo} is ${plot.rawStatus}; change its status before booking it.` })
+    const alreadyPaid = plot?.paid || 0
+    const counts = !adv.status || adv.status === 'Received'
+    if (total < alreadyPaid) return res.status(400).json({ success: false, error: `₹${alreadyPaid.toLocaleString('en-IN')} is already received on this plot, so the total can't be lower than that.` })
+    if (counts && advance > total - alreadyPaid) return res.status(400).json({ success: false, error: `The advance is more than the balance of ₹${(total - alreadyPaid).toLocaleString('en-IN')}.` })
+
+    const actor = { name: norm(req.user?.name).slice(0, 120) || 'CRM user', email: norm(req.user?.email).slice(0, 160) }
+    const now = new Date()
+    await ensureCustomerIndexes(db)
+    const lead = norm(info.leadId) ? await db.collection('leads').findOne({ id: norm(info.leadId) }, { projection: { _id: 0 } }) : null
+    if (norm(info.leadId) && !lead) return res.status(400).json({ success: false, error: 'The linked lead no longer exists.' })
+    let customer = lead ? (await upsertCustomerFromLead(db, lead, { actor, reason: 'Plot booked' }))?.customer : null
+    if (!customer) {
+      const dup = await findDuplicate(db, { phone, email })
+      if (dup) customer = await db.collection('customers').findOne({ id: dup.id }, { projection: { _id: 0 } })
+    }
+    if (!customer) {
+      customer = {
+        id: `cust-${Date.now().toString(36)}-${Math.random().toString(16).slice(2, 8)}`,
+        name: buyerName, phone, email, address: '', city: '', notes: '', tags: [], status: 'active',
+        ...(phoneKey(phone) ? { phoneKey: phoneKey(phone) } : {}),
+        emailKey: emailKey(email),
+        source: 'Plot booking', isDirectCustomer: true, referral: null, dealValue: null, assignedAgent: null,
+        leadIds: [], primaryLeadId: null, interests: [], activityCount: 0, totalPaid: 0, paymentsCount: 0,
+        lastActivityAt: now, convertedAt: now, createdBy: actor, createdAt: now, updatedAt: now,
+      }
+      await db.collection('customers').insertOne({ ...customer })
+      await logCustomerActivity(db, customer.id, { type: 'profile', title: 'Customer profile created from a plot booking', source: 'auto' }, actor)
+    }
+
+    // The advance is validated before anything about the booking is saved
+    let prepared = null
+    if (advance) {
+      const pr = await preparePayment(db, { amount: advance, paidOn: adv.paidOn, mode: adv.mode, referenceNo: adv.referenceNo, status: adv.status, note: adv.note, paymentFor: adv.paymentFor || 'Booking advance', ...link })
+      if (pr.error) return res.status(400).json({ success: false, error: pr.error })
+      prepared = { ...pr.payment, ...(lead ? { leadId: lead.id } : {}), ...(requestId ? { clientRequestId: requestId } : {}) }
+    }
+
+    const existing = (await db.collection(BOOKINGS).find({ propertyId: link.propertyId }, { projection: { _id: 0 } }).toArray()).find((d) => matchPlot([{ uid: link.plotUid, plotNo: link.plotNo, phase: link.phase }], d))
+    const filter = existing ? { propertyId: existing.propertyId, plotNo: existing.plotNo, phase: existing.phase ?? null } : { propertyId: link.propertyId, ...(link.plotUid ? { plotUid: link.plotUid } : { plotNo: link.plotNo, phase: link.phase || null }) }
+    const booking = {
+      buyerName, phone, email,
+      bookedOn: norm(info.bookedOn) || existing?.booking?.bookedOn || now.toISOString().slice(0, 10),
+      totalPrice: String(total),
+      notes: norm(info.notes).slice(0, 2000) || existing?.booking?.notes || '',
+      ...(lead ? { leadId: lead.id } : {}),
+      customerId: customer.id,
+    }
+    await db.collection(BOOKINGS).updateOne(
+      filter,
+      { $set: { ...filter, plotUid: link.plotUid, plotNo: link.plotNo, phase: link.phase || null, propertyName: link.property, booking, updatedAt: now }, $setOnInsert: { createdAt: now } },
+      { upsert: true },
+    )
+    await db.collection(COLLECTION).insertOne({
+      id: `pa-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      propertyId: link.propertyId, propertyName: link.property, phase: link.phase || null, plotUid: link.plotUid, plotNo: link.plotNo,
+      type: 'booking',
+      title: existing?.booking?.buyerName ? 'Booking details updated' : `Booked by ${buyerName}`,
+      note: `Total plot amount ₹${total.toLocaleString('en-IN')}`,
+      customerId: customer.id, customerName: buyerName, leadId: lead?.id || null,
+      changes: [], actor, createdAt: now,
+    })
+    await markPlotBooked(db, link)
+
+    if (!(customer.interests || []).some((i) => i.propertyId === link.propertyId && String(i.plotNo || '') === String(link.plotNo))) {
+      await db.collection('customers').updateOne({ id: customer.id }, { $push: { interests: { propertyId: link.propertyId, property: link.property, plotNo: link.plotNo, plotUid: link.plotUid, phase: link.phase, assignedAt: now } } })
+    }
+    await logCustomerActivity(db, customer.id, { type: 'property', title: `Booked Plot ${link.plotNo}, ${link.property}`, details: `Total ₹${total.toLocaleString('en-IN')}`, propertyId: link.propertyId, property: link.property, source: 'auto' }, actor)
+
+    let payment = null
+    if (prepared) {
+      payment = await storePayment(db, customer, prepared, actor, now)
+      if (lead) {
+        await db.collection('leads').updateOne(
+          { id: lead.id },
+          { $push: { payments: payment, activity: { $each: [{ id: `act-${Date.now()}`, text: `Booking advance of ${payment.amountFormatted} for Plot ${link.plotNo}`, time: 'Just now', createdAt: now }], $position: 0 } }, $set: { advanceReceived: payment.amountFormatted, unit: `Plot ${link.plotNo}`, updatedAt: now } },
+        )
+      }
+      await syncCustomerPaymentTotals(db, customer)
+    }
+    const after = await plotLedger(db, link.propertyId)
+    return res.status(201).json({ success: true, booking, customerId: customer.id, payment, plot: matchPlot(after.plots, link) })
+  } catch (err) {
+    console.error('Plot booking error:', err.message)
+    return res.status(500).json({ success: false, error: 'Could not book the plot. Please try again.' })
   }
 })
 
@@ -504,6 +664,8 @@ router.post('/', async (req, res) => {
       const pl = await resolvePlotLink(db1, { propertyId, plotUid, plotNo, phase })
       if (pl.error) return res.status(400).json({ success: false, error: pl.error })
       record.propertyName = pl.link.property || record.propertyName
+      const over = await overpayProblem(db1, pl.link, { amount: record.amount, status: record.status })
+      if (over) return res.status(400).json({ success: false, error: over })
       // Plot documents chosen to go with this payment (ids from plot_documents)
       if (Array.isArray(documentIds)) {
         const ids = documentIds.map((d) => norm(d).slice(0, 60)).filter(Boolean).slice(0, 20)

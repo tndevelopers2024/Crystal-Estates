@@ -15,6 +15,8 @@ import {
   UserCheck,
   Contact,
   Settings,
+  Newspaper,
+  Images,
 } from 'lucide-react'
 
 export const NAVIGATION_SECTIONS = [
@@ -50,6 +52,13 @@ export const NAVIGATION_SECTIONS = [
     items: [
       { id: 'vendors', label: 'Vendors & landowners', icon: Briefcase, path: '/vendors' },
       { id: 'landrecords', label: 'Land records', icon: Map, path: '/landrecords' },
+    ],
+  },
+  {
+    title: 'WEBSITE',
+    items: [
+      { id: 'news', label: 'News', icon: Newspaper, path: '/news' },
+      { id: 'gallery', label: 'Project gallery', icon: Images, path: '/gallery' },
     ],
   },
   {

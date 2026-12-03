@@ -16,6 +16,7 @@ import {
 import { BROKER_PAYMENTS, logBroker } from '../lib/brokers.js'
 import { loadCentralPayments } from '../lib/centralPayments.js'
 import { plotFor, logPlotEvent } from '../lib/plotLog.js'
+import { overpayProblem } from '../lib/plotMoney.js'
 import { resolvePlotLink, plotFieldsOf, mirrorPaymentToPlot, logPlotPaymentChange, countsAsReceived } from '../lib/paymentLinks.js'
 
 const router = Router()
@@ -362,6 +363,11 @@ router.patch('/payments/:paymentId', async (req, res) => {
       }
     }
 
+    if (next.plotNo && (set.amount !== undefined || set.status !== undefined || set.plotNo !== undefined)) {
+      const overPlot = await overpayProblem(db, next, { amount: next.amount, status: next.status, excludeId: paymentId })
+      if (overPlot) return res.status(400).json({ success: false, error: overPlot })
+    }
+
     const changed = Object.keys(set).filter((k) => String(payment[k] ?? '') !== String(set[k] ?? ''))
     await db.collection('payments').updateOne({ id: paymentId }, { $set: { ...set, editedAt: new Date() } })
     const plotCopies = await db.collection('plot_activity').countDocuments({ paymentId })
@@ -627,6 +633,8 @@ router.post('/:id/payments', async (req, res) => {
     // Every payment names its project and plot
     const plotCheck = await resolvePlotLink(db, { propertyId, plotUid, plotNo, phase })
     if (plotCheck.error) return res.status(400).json({ success: false, error: plotCheck.error })
+    const overPlot = await overpayProblem(db, plotCheck.link, { amount: numAmount, status: payStatus || 'Received' })
+    if (overPlot) return res.status(400).json({ success: false, error: overPlot })
 
     const formatted = amountFormatted || formatCurrency(numAmount)
     const paymentId = `pay-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`

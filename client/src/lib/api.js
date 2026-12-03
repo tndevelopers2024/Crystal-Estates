@@ -3,7 +3,7 @@
  * Connects Next.js client directly to MongoDB Plots API
  */
 
-const SERVER_BASE =
+export const SERVER_BASE =
   process.env.SERVER_URL ||
   process.env.NEXT_PUBLIC_API_URL ||
   (process.env.NODE_ENV === 'production' ? 'https://crystal-estates.onrender.com' : 'http://localhost:5000')
@@ -235,6 +235,8 @@ export function normalizePlot(plot) {
     approval,
     approvalStatus: approval,
     image: primaryImage,
+    // false when the project has no pictures of its own (a stand-in is shown on cards)
+    hasPhotos: images.length > 0,
     images: images.length > 0 ? images : [primaryImage],
     gallery: images.length > 0 ? images : [primaryImage],
     videos,
@@ -259,11 +261,11 @@ export function normalizePlot(plot) {
 /**
  * Fetch all plots dynamically from MongoDB API
  */
-export async function fetchPlots() {
+export async function fetchPlots({ fresh = false } = {}) {
   try {
     const isServer = typeof window === 'undefined'
     const url = isServer ? `${SERVER_BASE}/api/plots` : '/api/plots'
-    const res = await fetch(url, { next: { revalidate: 60 } })
+    const res = await fetch(url, fresh ? { cache: 'no-store' } : { next: { revalidate: 60 } })
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
     const data = await res.json()
     if (data.success && Array.isArray(data.plots)) {
