@@ -35,6 +35,7 @@ import { PaymentDocumentSection, ShareResults, useDocumentSender } from '../docu
 import { EditPaymentModal, PaymentStatusBadge, PAYMENT_STATUSES } from '../leads/LeadMoney'
 import { newRequestKey } from '../../lib/plotDocumentsApi'
 import ReceiptButtons from '../common/ReceiptButtons'
+import WhatsAppGreetingBox, { defaultPaymentGreeting, openWhatsAppMessage } from '../common/WhatsAppGreeting'
 
 const inputCls =
   'w-full px-3.5 py-2.5 bg-white border border-slate-200 rounded-xl text-sm text-slate-800 focus:outline-none focus:border-[#0F3D2E] focus:ring-2 focus:ring-[#0F3D2E]/10 transition'
@@ -80,6 +81,22 @@ function RecordPaymentForm({ leads, properties, onSaved, onCancel, actor }) {
   })
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState(null)
+  const [sendWa, setSendWa] = useState(false)
+  const [waMessage, setWaMessage] = useState('')
+  const selectedProperty = properties.find((p) => p.id === target.propertyId)
+  const defaultWaGreeting = useMemo(
+    () =>
+      defaultPaymentGreeting({
+        customerName: lead?.name,
+        amount: parseRupees(form.amount) || form.amount,
+        propertyName: selectedProperty?.name || lead?.property,
+        plotNo: target.plotNo,
+        paymentFor: form.paymentFor,
+        paidOn: form.paidOn,
+        referenceNo: form.referenceNo?.trim(),
+      }),
+    [lead?.name, lead?.property, form.amount, form.paymentFor, form.paidOn, form.referenceNo, selectedProperty?.name, target.plotNo],
+  )
   const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e?.target ? (e.target.type === 'checkbox' ? e.target.checked : e.target.value) : e }))
 
   const submit = async (e) => {
@@ -130,6 +147,9 @@ function RecordPaymentForm({ leads, properties, onSaved, onCancel, actor }) {
           idempotencyKey: `payment:${res.payment.id}`,
         })
         if (!shareResults) shareError = 'The payment is saved, but the documents could not be sent. Try again from Send Document.'
+      }
+      if (sendWa && waMessage.trim()) {
+        openWhatsAppMessage(lead?.phone, waMessage.trim())
       }
       onSaved(res.payment, { ...target, propertyName: property?.name }, { shareResults, shareError, request: sender.request })
     } catch (err) {
@@ -216,6 +236,17 @@ function RecordPaymentForm({ leads, properties, onSaved, onCancel, actor }) {
             <input type="checkbox" checked={form.moveLeadToWon} onChange={set('moveLeadToWon')} className="w-4 h-4 accent-[#0F3D2E]" />
             Move this lead to <strong>Won</strong>
           </label>
+
+          <WhatsAppGreetingBox
+            enabled={sendWa}
+            onToggle={setSendWa}
+            message={waMessage}
+            onMessageChange={setWaMessage}
+            defaultMessage={defaultWaGreeting}
+            phone={lead?.phone}
+            customerName={lead?.name}
+            label="Send WhatsApp greeting & payment confirmation"
+          />
         </section>
       </div>
 

@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react'
 import { X, ChevronDown, Check, Mail } from 'lucide-react'
 import WhatsAppIcon from '../common/WhatsAppIcon'
+import WhatsAppGreetingBox, { buildWhatsAppUrl, defaultPaymentGreeting, openWhatsAppMessage } from '../common/WhatsAppGreeting'
 import SearchSelect from '../common/SearchSelect'
 import { guessFromLead } from '../common/CustomerPlotPicker'
 import { useOptions } from '../../hooks/useOptions'
@@ -93,6 +94,20 @@ function RecordPaymentForm({ lead, properties = [], onClose, onSavePayment }) {
   )
 
   const parsedAmount = parseRupees(amount)
+  const [waGreeting, setWaGreeting] = useState('')
+  const defaultWaGreeting = useMemo(
+    () =>
+      defaultPaymentGreeting({
+        customerName: lead.name,
+        amount: parsedAmount || amount,
+        propertyName: project?.name || lead.property,
+        plotNo: target.plotNo,
+        paymentFor,
+        paidOn,
+        referenceNo: referenceNo.trim(),
+      }),
+    [lead.name, lead.property, parsedAmount, amount, project?.name, target.plotNo, paymentFor, paidOn, referenceNo],
+  )
 
   // A different plot has different documents: clear what was picked
   const clearDocs = () => {
@@ -172,8 +187,11 @@ function RecordPaymentForm({ lead, properties = [], onClose, onSavePayment }) {
         })
       }
 
-      const wantsWa = sendWhatsApp && lead.phone
+      const wantsWa = sendWhatsApp && Boolean(waGreeting.trim())
       const wantsEmail = sendEmail && lead.email
+      if (wantsWa) {
+        openWhatsAppMessage(lead.phone, waGreeting.trim())
+      }
       if (!wantsWa && !wantsEmail && !sharing) {
         onClose()
         return
@@ -217,8 +235,7 @@ function RecordPaymentForm({ lead, properties = [], onClose, onSavePayment }) {
   )
 
   if (saved) {
-    const text = receiptText(lead, saved.payment)
-    const phone = String(lead.phone || '').replace(/[^0-9]/g, '')
+    const text = waGreeting.trim() || receiptText(lead, saved.payment)
     return (
       <div className="fixed inset-0 z-70 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label="Payment recorded">
         <div className="bg-white rounded-3xl shadow-2xl border border-slate-200/90 max-w-lg w-full overflow-hidden font-sans">
@@ -243,12 +260,12 @@ function RecordPaymentForm({ lead, properties = [], onClose, onSavePayment }) {
             <div className="flex flex-wrap gap-2.5">
               {saved.whatsapp && (
                 <a
-                  href={`https://wa.me/${phone}?text=${encodeURIComponent(text)}`}
+                  href={buildWhatsAppUrl(lead.phone, text)}
                   target="_blank"
                   rel="noreferrer"
                   className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#16A34A] hover:bg-[#15803D] text-white font-bold rounded-xl text-xs transition no-underline"
                 >
-                  <WhatsAppIcon className="w-3.5 h-3.5" /> Send receipt on WhatsApp
+                  <WhatsAppIcon className="w-3.5 h-3.5" /> Send greeting on WhatsApp
                 </a>
               )}
               {saved.email && (
@@ -450,18 +467,20 @@ function RecordPaymentForm({ lead, properties = [], onClose, onSavePayment }) {
             </div>
           </div>
 
+          {/* WhatsApp greeting (optional) */}
+          <WhatsAppGreetingBox
+            enabled={sendWhatsApp}
+            onToggle={setSendWhatsApp}
+            message={waGreeting}
+            onMessageChange={setWaGreeting}
+            defaultMessage={defaultWaGreeting}
+            phone={lead.phone}
+            customerName={lead.name}
+            label="Send WhatsApp greeting & payment confirmation"
+          />
+
           {/* Options */}
           <div className="pt-1 flex flex-wrap items-center gap-x-5 gap-y-2">
-            <label className={`flex items-center gap-2 text-xs font-medium ${lead.phone ? 'cursor-pointer text-slate-700' : 'text-slate-400'}`}>
-              <input
-                type="checkbox"
-                checked={sendWhatsApp}
-                disabled={!lead.phone}
-                onChange={(e) => setSendWhatsApp(e.target.checked)}
-                className="w-4 h-4 rounded border-slate-300 accent-[#0F3D2E]"
-              />
-              <span>Send receipt on WhatsApp</span>
-            </label>
             <label className={`flex items-center gap-2 text-xs font-medium ${lead.email ? 'cursor-pointer text-slate-700' : 'text-slate-400'}`}>
               <input
                 type="checkbox"

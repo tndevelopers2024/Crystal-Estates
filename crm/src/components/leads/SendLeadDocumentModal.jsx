@@ -4,6 +4,7 @@ import { LandModal } from '../land/LandKit'
 import ProjectPlotPicker, { NO_PLOT, hasPlot, resolveTarget } from '../common/ProjectPlotPicker'
 import { guessFromLead } from '../common/CustomerPlotPicker'
 import WhatsAppIcon from '../common/WhatsAppIcon'
+import WhatsAppGreetingBox, { buildWhatsAppUrl, defaultDocumentGreeting, openWhatsAppMessage } from '../common/WhatsAppGreeting'
 import { btnGhost, btnPrimary } from '../common/PageKit'
 import { PlotDocumentsManager, usePlotDocuments } from '../properties/PlotDocuments'
 import { ShareChannelPicker, ShareResults, ShareHistory, ConsentNote, useDocumentSender, useShareConfig } from '../documents/PlotDocumentSharing'
@@ -58,6 +59,9 @@ export default function SendLeadDocumentModal({ lead, properties = [], onClose, 
 
   const sendNow = async () => {
     setError('')
+    if (sendWa && waMessage.trim()) {
+      openWhatsAppMessage(lead?.phone, waMessage.trim())
+    }
     const results = await sender.send({ ...base, channels, idempotencyKey: sendKey })
     setTick((n) => n + 1)
     if (results) {
@@ -74,10 +78,12 @@ export default function SendLeadDocumentModal({ lead, properties = [], onClose, 
     const win = channel === 'whatsapp' ? window.open('', '_blank') : null
     try {
       const res = await shareDocumentLinks({ ...base, channel })
-      const text = [`Hi ${lead.name}, here ${res.links.length === 1 ? 'is your document' : 'are your documents'} for Plot ${target.plotNo}, ${property?.name || ''} from Crystal Estates:`, ...res.links.map((l) => `${l.label}: ${l.url}`), note.trim()].filter(Boolean).join('\n')
+      const linksBlock = res.links.map((l) => `${l.label}: ${l.url}`).join('\n')
+      const text = sendWa && waMessage.trim()
+        ? `${waMessage.trim()}\n\n${linksBlock}`
+        : [`Hi ${lead.name}, here ${res.links.length === 1 ? 'is your document' : 'are your documents'} for Plot ${target.plotNo}, ${property?.name || ''} from Crystal Estates:`, linksBlock, note.trim()].filter(Boolean).join('\n')
       if (channel === 'whatsapp') {
-        const num = waNumber(res.recipient?.phone)
-        const url = `https://wa.me/${num}?text=${encodeURIComponent(text)}`
+        const url = buildWhatsAppUrl(res.recipient?.phone, text)
         if (win) win.location.href = url
         else window.open(url, '_blank')
       } else if (channel === 'email') {
@@ -98,6 +104,18 @@ export default function SendLeadDocumentModal({ lead, properties = [], onClose, 
     }
   }
 
+  const [sendWa, setSendWa] = useState(false)
+  const [waMessage, setWaMessage] = useState('')
+  const defaultWaGreeting = useMemo(
+    () =>
+      defaultDocumentGreeting({
+        customerName: lead?.name,
+        documentTitle: chosen.map((d) => d.label).join(', '),
+        propertyName: property?.name || lead?.property,
+        plotNo: target.plotNo,
+      }),
+    [lead?.name, lead?.property, chosen, property?.name, target.plotNo],
+  )
   const anyChosen = chosen.length > 0
   const apiReady = anyChosen && channels.length > 0 && canSend
 
@@ -168,6 +186,16 @@ export default function SendLeadDocumentModal({ lead, properties = [], onClose, 
             placeholder="Message (optional)"
             aria-label="Message"
             className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-sm focus:outline-none focus:border-[#0F3D2E]"
+          />
+          <WhatsAppGreetingBox
+            enabled={sendWa}
+            onToggle={setSendWa}
+            message={waMessage}
+            onMessageChange={setWaMessage}
+            defaultMessage={defaultWaGreeting}
+            phone={lead?.phone}
+            customerName={lead?.name}
+            label="Customize WhatsApp greeting message"
           />
           <ConsentNote />
 

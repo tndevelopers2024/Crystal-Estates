@@ -17,6 +17,7 @@ import {
   FileUp,
 } from 'lucide-react'
 import WhatsAppIcon from '../common/WhatsAppIcon'
+import WhatsAppGreetingBox, { buildWhatsAppUrl, defaultDocumentGreeting, openWhatsAppMessage } from '../common/WhatsAppGreeting'
 import {
   fetchDocuments,
   fetchAllPayments,
@@ -153,6 +154,19 @@ function ShareDocumentFlow({ leads, properties, payments, initial, actor, onCrea
   const isReceipt = /receipt/i.test(type)
   const lead = leads.find((l) => l.id === target.leadId)
   const leadPayments = useMemo(() => payments.filter((p) => p.leadId === target.leadId), [payments, target.leadId])
+  const [sendWa, setSendWa] = useState(false)
+  const [waMessage, setWaMessage] = useState('')
+  const selectedProperty = properties.find((p) => p.id === target.propertyId)
+  const defaultWaGreeting = useMemo(
+    () =>
+      defaultDocumentGreeting({
+        customerName: lead?.name,
+        documentTitle: title.trim() || type,
+        propertyName: selectedProperty?.name || lead?.property,
+        plotNo: target.plotNo,
+      }),
+    [lead?.name, lead?.property, title, type, selectedProperty?.name, target.plotNo],
+  )
 
   // Default the receipt to the customer's latest payment
   useEffect(() => {
@@ -228,6 +242,12 @@ function ShareDocumentFlow({ leads, properties, payments, initial, actor, onCrea
       const res = await createDocument({ ...draft, actor })
       setCreated(res.document)
       onCreated(res.document)
+      if (sendWa && waMessage.trim()) {
+        const shareUrl = getDocumentShareUrl(res.document)
+        const finalMsg = shareUrl && !waMessage.includes(shareUrl) ? `${waMessage.trim()}\n\nView / Download: ${shareUrl}` : waMessage.trim()
+        openWhatsAppMessage(lead?.phone, finalMsg)
+        logDocumentShared(res.document.id, 'WhatsApp')
+      }
     } catch (err) {
       setError(err.message)
     } finally {
@@ -239,8 +259,10 @@ function ShareDocumentFlow({ leads, properties, payments, initial, actor, onCrea
 
   /* Share step */
   if (created) {
-    const text = shareText(created, message)
-    const phone = whatsappNumber(lead?.phone)
+    const shareUrl = getDocumentShareUrl(created)
+    const text = sendWa && waMessage.trim()
+      ? (shareUrl && !waMessage.includes(shareUrl) ? `${waMessage.trim()}\n\nView / Download: ${shareUrl}` : waMessage.trim())
+      : shareText(created, message)
     const canNativeShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function'
     return (
       <div className="h-full overflow-y-auto p-6 sm:p-8">
@@ -253,7 +275,7 @@ function ShareDocumentFlow({ leads, properties, payments, initial, actor, onCrea
 
           <div className="mt-6 grid gap-2.5 text-left">
             <a
-              href={phone ? `https://wa.me/${phone}?text=${encodeURIComponent(text)}` : `https://wa.me/?text=${encodeURIComponent(text)}`}
+              href={buildWhatsAppUrl(lead?.phone, text)}
               target="_blank"
               rel="noreferrer"
               onClick={() => logDocumentShared(created.id, 'WhatsApp')}
@@ -404,6 +426,16 @@ function ShareDocumentFlow({ leads, properties, payments, initial, actor, onCrea
               <label htmlFor="sd-msg" className={labelCls}>Message to customer</label>
               <textarea id="sd-msg" rows={3} className={inputCls} value={message} onChange={(e) => setMessage(e.target.value)} />
             </div>
+            <WhatsAppGreetingBox
+              enabled={sendWa}
+              onToggle={setSendWa}
+              message={waMessage}
+              onMessageChange={setWaMessage}
+              defaultMessage={defaultWaGreeting}
+              phone={lead?.phone}
+              customerName={lead?.name}
+              label="Send WhatsApp greeting with document link"
+            />
           </section>
 
           <button type="button" onClick={() => setShowPreviewMobile((v) => !v)} className="lg:hidden w-full inline-flex items-center justify-center gap-1.5 px-4 py-2.5 border border-slate-200 rounded-xl text-sm font-bold text-slate-700">

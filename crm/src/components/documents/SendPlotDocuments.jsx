@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react'
 import { Loader2, AlertCircle, Send, User, Users, FileText, CheckCircle2 } from 'lucide-react'
 import SearchSelect from '../common/SearchSelect'
 import PlotStatusCard from '../common/PlotStatusCard'
+import WhatsAppGreetingBox, { defaultDocumentGreeting, openWhatsAppMessage } from '../common/WhatsAppGreeting'
 import { PlotDocumentsManager, usePlotDocuments } from '../properties/PlotDocuments'
 import { ShareChannelPicker, ShareResults, ShareHistory, ConsentNote, useDocumentSender, useShareConfig } from './PlotDocumentSharing'
 import { fetchPlotRecipients, newRequestKey, formatBytes } from '../../lib/plotDocumentsApi'
@@ -85,20 +86,40 @@ export default function SendPlotDocuments({ properties = [], onShowToast }) {
   const recipient = recipients.list.find((r) => r.key === recipientKey) || null
   const chosenDocs = docsState.documents.filter((d) => selected.includes(d.id))
   const canSend = can('documents', 'edit') || can('payments', 'edit')
-  const ready = plot && chosenDocs.length > 0 && recipient && channels.length > 0 && canSend
+  const [sendWa, setSendWa] = useState(false)
+  const [waMessage, setWaMessage] = useState('')
+  const defaultWaGreeting = useMemo(
+    () =>
+      defaultDocumentGreeting({
+        customerName: recipient?.name,
+        documentTitle: chosenDocs.map((d) => d.label).join(', '),
+        propertyName: property?.name,
+        plotNo: plot?.plotNo,
+      }),
+    [recipient?.name, chosenDocs, property?.name, plot?.plotNo],
+  )
+  const wantsDirectWa = sendWa && Boolean(waMessage.trim())
+  const ready = plot && chosenDocs.length > 0 && recipient && (channels.length > 0 || wantsDirectWa) && canSend
 
   const send = async () => {
     if (!ready) return
-    const results = await sender.send({
-      documentIds: chosenDocs.map((d) => d.id),
-      channels,
-      recipient: recipient.type === 'lead' ? { type: 'lead', leadId: recipient.leadId } : recipient.type === 'customer' ? { type: 'customer', customerId: recipient.customerId } : { type: 'booking' },
-      ...plotRef,
-      note: note.trim(),
-      idempotencyKey: sendKey,
-    })
-    setHistoryTick((n) => n + 1)
-    if (results?.every((r) => r.status === 'sent')) onShowToast?.('Documents sent', 'success')
+    if (wantsDirectWa) {
+      openWhatsAppMessage(recipient?.phone, waMessage.trim())
+    }
+    if (channels.length > 0) {
+      const results = await sender.send({
+        documentIds: chosenDocs.map((d) => d.id),
+        channels,
+        recipient: recipient.type === 'lead' ? { type: 'lead', leadId: recipient.leadId } : recipient.type === 'customer' ? { type: 'customer', customerId: recipient.customerId } : { type: 'booking' },
+        ...plotRef,
+        note: note.trim(),
+        idempotencyKey: sendKey,
+      })
+      setHistoryTick((n) => n + 1)
+      if (results?.every((r) => r.status === 'sent')) onShowToast?.('Documents sent', 'success')
+    } else if (wantsDirectWa) {
+      onShowToast?.('Opened WhatsApp greeting', 'success')
+    }
   }
 
   // A finished send gets a fresh key, so the next send is a new message
@@ -209,6 +230,16 @@ export default function SendPlotDocuments({ properties = [], onShowToast }) {
               <label htmlFor="spd-note" className="block text-xs font-semibold text-slate-600 mb-1.5">Message (optional)</label>
               <textarea id="spd-note" rows={2} maxLength={500} className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-sm focus:outline-none focus:border-[#0F3D2E]" value={note} onChange={(e) => setNote(e.target.value)} placeholder="Added to the email and WhatsApp message" />
             </div>
+            <WhatsAppGreetingBox
+              enabled={sendWa}
+              onToggle={setSendWa}
+              message={waMessage}
+              onMessageChange={setWaMessage}
+              defaultMessage={defaultWaGreeting}
+              phone={recipient?.phone}
+              customerName={recipient?.name}
+              label="Send WhatsApp greeting directly"
+            />
             <ConsentNote />
           </div>
 
