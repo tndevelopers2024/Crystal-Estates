@@ -187,6 +187,29 @@ export async function updatePlot(id, updates) {
 }
 
 /**
+ * Update a single plot's status from any CRM plot selector and notify open views.
+ */
+export async function updatePlotStatus({ propertyId, plotUid, plotNo, phase, status, actor }) {
+  const res = await fetch(getApiUrl('/api/plot-activity/status'), {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ propertyId, plotUid, plotNo, phase, status, actor }),
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok || data.success === false) {
+    throw new Error(data.error || `Failed to update plot status: HTTP ${res.status}`)
+  }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent('crystal:plot-status-changed', {
+        detail: { propertyId: data.propertyId || propertyId, plotUid, plotNo, phase, status: data.status || status },
+      }),
+    )
+  }
+  return data
+}
+
+/**
  * Delete plot
  */
 export async function deletePlot(id) {

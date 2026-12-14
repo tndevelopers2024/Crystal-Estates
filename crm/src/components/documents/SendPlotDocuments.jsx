@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { Loader2, AlertCircle, Send, User, Users, FileText, CheckCircle2 } from 'lucide-react'
 import SearchSelect from '../common/SearchSelect'
+import PlotStatusCard from '../common/PlotStatusCard'
 import { PlotDocumentsManager, usePlotDocuments } from '../properties/PlotDocuments'
 import { ShareChannelPicker, ShareResults, ShareHistory, ConsentNote, useDocumentSender, useShareConfig } from './PlotDocumentSharing'
 import { fetchPlotRecipients, newRequestKey, formatBytes } from '../../lib/plotDocumentsApi'
@@ -143,6 +144,7 @@ export default function SendPlotDocuments({ properties = [], onShowToast }) {
                 emptyText="This property has no plots yet"
               />
             </div>
+            <PlotStatusCard propertyId={property?.id || ''} plotUid={plot?.uid || ''} plotNo={plot?.plotNo || ''} phase={plot?.phase || ''} />
           </div>
 
           <div className="space-y-3">

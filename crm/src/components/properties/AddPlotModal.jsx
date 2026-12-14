@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react'
 import { X, Check, MapPin, Compass, Layers, AlertCircle, Eye } from 'lucide-react'
 import { computePathCentroid } from '../../lib/svgPathCentroid'
+import { parseSqFt, calcPlotTotal, positiveNumber, formatRupees } from '../../lib/plotUtils'
 
 const PLOT_STATUS_OPTIONS = [
   { value: 'Available', label: 'Available', color: 'text-emerald-700 bg-emerald-50 border-emerald-200' },
@@ -52,9 +53,11 @@ export default function AddPlotModal({
   const [status, setStatus] = useState('Available')
   const [facing, setFacing] = useState('East')
   const [area, setArea] = useState('1200 sq.ft')
+  const [areaSqFt, setAreaSqFt] = useState('1200')
   const [width, setWidth] = useState("30'0\"")
   const [length, setLength] = useState("40'0\"")
   const [dimensions, setDimensions] = useState("30'0\" x 40'0\"")
+  const [pricePerSqFt, setPricePerSqFt] = useState('')
   const [price, setPrice] = useState('₹ 42.00 Lakhs')
   const [roadWidth, setRoadWidth] = useState('30 ft Road')
   const [type, setType] = useState('Residential Plot')
@@ -65,17 +68,22 @@ export default function AddPlotModal({
   // Populate data when editing an existing plot
   useEffect(() => {
     if (initialData) {
+      const parsedSqFt = initialData.areaSqFt != null && initialData.areaSqFt !== '' ? initialData.areaSqFt : parseSqFt(initialData.area)
+      const rate = initialData.pricePerSqFt != null && initialData.pricePerSqFt !== '' ? initialData.pricePerSqFt : ''
+      const autoTotal = calcPlotTotal(rate, parsedSqFt)
       setPlotNo(initialData.plotNo || '')
       setStatus(initialData.status || 'Available')
       setFacing(initialData.facing || 'East')
       setArea(initialData.area || '1200 sq.ft')
+      setAreaSqFt(parsedSqFt != null ? String(parsedSqFt) : '')
       setWidth(initialData.width || "30'0\"")
       setLength(initialData.length || "40'0\"")
       setDimensions(
         initialData.dimensions ||
           `${initialData.width || "30'0\""} x ${initialData.length || "40'0\""}`
       )
-      setPrice(initialData.price || '')
+      setPricePerSqFt(rate !== '' ? String(rate) : '')
+      setPrice(autoTotal != null ? String(autoTotal) : (initialData.price || ''))
       setRoadWidth(initialData.roadWidth || '30 ft Road')
       setType(initialData.type || 'Residential Plot')
       setSurveyNo(initialData.surveyNo || '')
@@ -90,9 +98,11 @@ export default function AddPlotModal({
       setStatus('Available')
       setFacing('East')
       setArea('1200 sq.ft')
+      setAreaSqFt('1200')
       setWidth("30'0\"")
       setLength("40'0\"")
       setDimensions("30'0\" x 40'0\"")
+      setPricePerSqFt('')
       setPrice('₹ 42.00 Lakhs')
       setRoadWidth('30 ft Road')
       setType('Residential Plot')
@@ -142,16 +152,25 @@ export default function AddPlotModal({
       return
     }
 
+    const parsedAreaSqFt = positiveNumber(areaSqFt)
+    const parsedRate = positiveNumber(pricePerSqFt)
+    const totalAmount = calcPlotTotal(parsedRate, parsedAreaSqFt)
+    const resolvedArea = area.trim() || (parsedAreaSqFt != null ? `${parsedAreaSqFt} sq.ft` : '1200 sq.ft')
+    const resolvedPrice = totalAmount != null ? String(totalAmount) : price.trim()
+
     const plotData = {
       id: initialData?.id ?? `plot-${plotNo.trim()}`,
       plotNo: plotNo.trim(),
       status,
       facing,
-      area: area.trim() || '1200 sq.ft',
+      area: resolvedArea,
+      areaSqFt: parsedAreaSqFt,
       dimensions: dimensions.trim() || `${width} x ${length}`,
       width: width.trim() || "30'0\"",
       length: length.trim() || "40'0\"",
-      price: price.trim(),
+      pricePerSqFt: parsedRate,
+      totalAmount,
+      price: resolvedPrice,
       roadWidth: roadWidth.trim() || '30 ft Road',
       type: type || 'Residential Plot',
       surveyNo: surveyNo.trim(),
@@ -255,19 +274,26 @@ export default function AddPlotModal({
 
             <div>
               <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                Plot Area / Extent
+                Total Area (sq.ft)
               </label>
               <input
-                type="text"
-                value={area}
-                onChange={(e) => setArea(e.target.value)}
-                placeholder="e.g. 1200 sq.ft or 2.5 Cents"
+                type="number"
+                min="0"
+                step="any"
+                inputMode="decimal"
+                value={areaSqFt}
+                onChange={(e) => {
+                  const v = e.target.value
+                  setAreaSqFt(v)
+                  if (v.trim()) setArea(`${v.trim()} sq.ft`)
+                }}
+                placeholder="e.g. 1200"
                 className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 focus:outline-none focus:border-[#0F3D2E] focus:bg-white"
               />
             </div>
           </div>
 
-          {/* Row 3: Dimensions & Price */}
+          {/* Row 3: Dimensions & Price per sq.ft */}
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-bold text-slate-700 mb-1.5">
@@ -293,7 +319,47 @@ export default function AddPlotModal({
 
             <div>
               <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                Price (Total or per sq.ft)
+                Price per sq.ft (₹)
+              </label>
+              <input
+                type="number"
+                min="0"
+                step="any"
+                inputMode="decimal"
+                value={pricePerSqFt}
+                onChange={(e) => setPricePerSqFt(e.target.value)}
+                placeholder="e.g. 3500"
+                className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 focus:outline-none focus:border-[#0F3D2E] focus:bg-white"
+              />
+            </div>
+          </div>
+
+          {/* Auto-calculated Total Plot Amount */}
+          {(() => {
+            const autoTotal = calcPlotTotal(pricePerSqFt, areaSqFt)
+            return (
+              <div className="rounded-xl border border-emerald-200/80 bg-emerald-50/50 px-4 py-3 flex items-center justify-between gap-3">
+                <div>
+                  <p className="text-[11px] font-bold text-[#0F3D2E] uppercase tracking-wider">
+                    Total Plot Amount
+                  </p>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    {autoTotal != null
+                      ? `${Number(areaSqFt).toLocaleString('en-IN')} sq.ft × ${formatRupees(pricePerSqFt)} / sq.ft`
+                      : 'Auto-calculated from price per sq.ft × total area'}
+                  </p>
+                </div>
+                <p className="text-sm font-extrabold text-[#0F3D2E] tabular-nums shrink-0">
+                  {autoTotal != null ? formatRupees(autoTotal) : (price || '—')}
+                </p>
+              </div>
+            )
+          })()}
+
+          {calcPlotTotal(pricePerSqFt, areaSqFt) == null && (
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                Manual Price (fallback if rate/sq.ft not set)
               </label>
               <input
                 type="text"
@@ -303,7 +369,7 @@ export default function AddPlotModal({
                 className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 focus:outline-none focus:border-[#0F3D2E] focus:bg-white"
               />
             </div>
-          </div>
+          )}
 
           {/* Row 4: Road Width & Category/Type */}
           <div className="grid grid-cols-2 gap-3">

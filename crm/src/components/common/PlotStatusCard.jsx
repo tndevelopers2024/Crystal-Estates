@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react'
 import { Loader2 } from 'lucide-react'
 import { Badge } from './PageKit'
-import { getApiUrl } from '../../lib/api'
-import { formatRupees } from '../../lib/plotUtils'
+import { getApiUrl, updatePlotStatus } from '../../lib/api'
+import { formatRupees, PLOT_STATUS_OPTIONS, statusGroup } from '../../lib/plotUtils'
+import { useAuth } from '../../context/AuthContext'
 
 const TONE = { Available: 'green', Booked: 'blue', 'Partially Paid': 'amber', 'Fully Paid': 'green', Sold: 'violet', Blocked: 'slate' }
 export const PlotPayBadge = ({ status }) => (status ? <Badge tone={TONE[status] || 'slate'}>{status}</Badge> : null)
@@ -10,7 +11,17 @@ export const PlotPayBadge = ({ status }) => (status ? <Badge tone={TONE[status] 
 /** Total, paid, balance and payment status of every plot of a project (from the server). */
 export function usePlotLedger(propertyId, refreshKey = 0) {
   const [state, setState] = useState({ key: '', plots: [], error: null })
-  const key = propertyId ? `${propertyId}|${refreshKey}` : ''
+  const [eventTick, setEventTick] = useState(0)
+  useEffect(() => {
+    const onChanged = (e) => {
+      if (!propertyId || !e?.detail?.propertyId || e.detail.propertyId === propertyId) {
+        setEventTick((n) => n + 1)
+      }
+    }
+    window.addEventListener('crystal:plot-status-changed', onChanged)
+    return () => window.removeEventListener('crystal:plot-status-changed', onChanged)
+  }, [propertyId])
+  const key = propertyId ? `${propertyId}|${refreshKey}|${eventTick}` : ''
   useEffect(() => {
     if (!propertyId) return undefined
     let active = true
@@ -35,14 +46,40 @@ export function findLedgerPlot(plots, { plotUid, plotNo, phase }) {
   return plots.find((p) => plotUid && p.uid === plotUid && same(p)) || plots.find((p) => same(p) && (!phase || !p.phase || p.phase === phase)) || null
 }
 
-/** The booking and payment position of the plot that is selected. */
-export default function PlotStatusCard({ propertyId, plotUid, plotNo, phase, refreshKey = 0, className = '' }) {
+/** The booking, status, and payment position of the plot that is selected. */
+export default function PlotStatusCard({ propertyId, plotUid, plotNo, phase, refreshKey = 0, className = '', allowStatusEdit = true }) {
+  const { user, can } = useAuth()
+  const canEditStatus = allowStatusEdit && can('properties', 'edit')
+  const [savingStatus, setSavingStatus] = useState(false)
+  const [statusError, setStatusError] = useState('')
   const { plots, loading, error } = usePlotLedger(plotNo ? propertyId : '', refreshKey)
   if (!propertyId || !plotNo) return null
   if (loading) return <p className={`text-xs text-slate-500 flex items-center gap-2 ${className}`}><Loader2 className="w-3.5 h-3.5 animate-spin" /> Checking Plot {plotNo}…</p>
   if (error) return <p className={`text-xs text-amber-700 ${className}`}>Payment position of this plot couldn’t be loaded.</p>
   const p = findLedgerPlot(plots, { plotUid, plotNo, phase })
   if (!p) return null
+
+  const currentStatus = statusGroup(p.rawStatus)
+  const changeStatus = async (nextStatus) => {
+    if (savingStatus || currentStatus === nextStatus) return
+    setSavingStatus(true)
+    setStatusError('')
+    try {
+      await updatePlotStatus({
+        propertyId,
+        plotUid: p.uid || plotUid,
+        plotNo: p.plotNo || plotNo,
+        phase: p.phase || phase,
+        status: nextStatus,
+        actor: user ? { id: user.id || user._id || '', name: user.name || user.email || '', email: user.email || '' } : null,
+      })
+    } catch (err) {
+      setStatusError(err.message || 'Could not update plot status.')
+    } finally {
+      setSavingStatus(false)
+    }
+  }
+
   return (
     <div className={`rounded-xl border border-slate-200 bg-white p-3 space-y-2.5 ${className}`}>
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -50,8 +87,49 @@ export default function PlotStatusCard({ propertyId, plotUid, plotNo, phase, ref
           Plot {p.plotNo}
           {p.buyer ? <span className="font-medium text-slate-500"> · booked by {p.buyer}</span> : <span className="font-medium text-slate-500"> · not booked</span>}
         </p>
-        <PlotPayBadge status={p.status} />
+        <div className="flex items-center gap-1.5">
+          <PlotPayBadge status={p.status} />
+        </div>
       </div>
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+        <span className="text-[11px] font-semibold text-slate-500">Plot status:</span>
+        {canEditStatus ? (
+          <div className="flex flex-wrap items-center gap-1" role="group" aria-label={`Plot ${p.plotNo} status`}>
+            {PLOT_STATUS_OPTIONS.map((s) => {
+              const active = currentStatus === s.id
+              return (
+                <button
+                  key={s.id}
+                  type="button"
+                  disabled={savingStatus}
+                  onClick={() => changeStatus(s.id)}
+                  aria-pressed={active}
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold border transition cursor-pointer disabled:opacity-60 ${
+                    active
+                      ? `${s.chip} ring-1 ring-slate-900/15`
+                      : 'bg-white text-slate-500 border-slate-200 hover:border-slate-300 hover:text-slate-800'
+                  }`}
+                >
+                  <span className="w-1.5 h-1.5 rounded-full" style={{ background: s.stroke }} />
+                  {s.id}
+                </button>
+              )
+            })}
+            {savingStatus && <Loader2 className="w-3 h-3 animate-spin text-slate-400 ml-0.5" />}
+          </div>
+        ) : (
+          <span className="text-[11px] font-bold text-slate-700">{currentStatus}</span>
+        )}
+      </div>
+      {statusError && <p className="text-[11px] text-rose-700 font-medium">{statusError}</p>}
+      {(p.areaSqFt || p.pricePerSqFt) && (
+        <p className="text-[11px] text-slate-500">
+          {[
+            p.areaSqFt ? `${Number(p.areaSqFt).toLocaleString('en-IN')} sq.ft` : null,
+            p.pricePerSqFt ? `${formatRupees(p.pricePerSqFt)} / sq.ft` : null,
+          ].filter(Boolean).join(' × ')}
+        </p>
+      )}
       <div className="grid grid-cols-3 gap-2">
         {[
           ['Total amount', p.total != null ? formatRupees(p.total) : 'Not set', 'text-slate-900'],

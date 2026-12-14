@@ -2,6 +2,7 @@ import ExcelJS from 'exceljs'
 import { PARTIES, BOOKINGS, BROKER_PAYMENTS, parseRupees } from './brokers.js'
 import { round2, today, commissionAmount } from './land.js'
 import { countsAsReceived } from './paymentLinks.js'
+import { plotPricing } from './plotMoney.js'
 import { leadLogRows, customerTimelineRows, visitRows as visitEventRows, paymentRecordRows, sortHistory } from './history.js'
 
 const clean = (v) => String(v ?? '').trim()
@@ -305,7 +306,8 @@ export async function buildPlotActivityWorkbook(db, { propertyId, scope = 'proje
       })
     }
 
-    const totalAgreed = parseRupees(bk?.totalPrice) ?? parseRupees(pl.price) ?? (linkedLead?.dealValue != null ? Number(linkedLead.dealValue) : null)
+    const { areaSqFt, pricePerSqFt, calculatedTotal } = plotPricing(pl)
+    const totalAgreed = parseRupees(bk?.totalPrice) ?? calculatedTotal ?? parseRupees(pl.price) ?? (linkedLead?.dealValue != null ? Number(linkedLead.dealValue) : null)
     const totalPaid = round2(combinedPayments.filter(isReceived).reduce((s, p) => s + p.amount, 0))
     const balance = totalAgreed != null ? round2(Math.max(totalAgreed - totalPaid, 0)) : null
 
@@ -319,6 +321,9 @@ export async function buildPlotActivityWorkbook(db, { propertyId, scope = 'proje
         plotNo,
         status: clean(pl.status || 'Available'),
         buyer: bk?.buyerName || linkedLead?.name || '',
+        areaSqFt: areaSqFt ?? '',
+        pricePerSqFt: pricePerSqFt ?? '',
+        calculatedTotal: calculatedTotal ?? '',
         agreed: totalAgreed ?? '',
         received: totalPaid,
         balance: balance ?? '',
@@ -341,6 +346,7 @@ export async function buildPlotActivityWorkbook(db, { propertyId, scope = 'proje
       width: pl.width || '',
       length: pl.length || '',
       area: pl.area || '',
+      areaSqFt: areaSqFt ?? '',
       frontage: pl.frontage || '',
       rearWidth: pl.rearWidth || '',
       leftSideLength: pl.leftSideLength || '',
@@ -349,7 +355,9 @@ export async function buildPlotActivityWorkbook(db, { propertyId, scope = 'proje
       roadWidth: pl.roadWidth || '',
       type: pl.type || '',
       surveyNo: pl.surveyNo || '',
-      listPrice: parseRupees(pl.price) ?? (pl.price || ''),
+      pricePerSqFt: pricePerSqFt ?? '',
+      calculatedTotal: calculatedTotal ?? '',
+      listPrice: calculatedTotal ?? parseRupees(pl.price) ?? (pl.price || ''),
       agreedPrice: totalAgreed ?? '',
       totalPaid,
       outstandingBalance: balance ?? '',
@@ -612,6 +620,9 @@ export async function buildPlotActivityWorkbook(db, { propertyId, scope = 'proje
       { key: 'plotNo', header: 'Plot No', minWidth: 10 },
       { key: 'status', header: 'Plot Status', minWidth: 12 },
       { key: 'buyer', header: 'Buyer / Customer', minWidth: 20 },
+      { key: 'areaSqFt', header: 'Total Area (sq.ft)', minWidth: 15, align: 'right' },
+      { key: 'pricePerSqFt', header: 'Price / sq.ft', minWidth: 14, align: 'right' },
+      { key: 'calculatedTotal', header: 'Total Plot Amount', minWidth: 17, align: 'right' },
       { key: 'agreed', header: 'Agreed Price', minWidth: 15, align: 'right' },
       { key: 'received', header: 'Received', minWidth: 15, align: 'right' },
       { key: 'balance', header: 'Balance', minWidth: 15, align: 'right' },
@@ -624,8 +635,8 @@ export async function buildPlotActivityWorkbook(db, { propertyId, scope = 'proje
       { key: 'lastTitle', header: 'Last Activity Detail', minWidth: 34 },
     ],
     rows: summaryRows,
-    currencyCols: ['agreed', 'received', 'balance'],
-    intCols: ['payments', 'documents', 'sent', 'failed', 'activities'],
+    currencyCols: ['pricePerSqFt', 'calculatedTotal', 'agreed', 'received', 'balance'],
+    intCols: ['areaSqFt', 'payments', 'documents', 'sent', 'failed', 'activities'],
     dateTimeCols: ['last'],
   })
 
@@ -640,6 +651,7 @@ export async function buildPlotActivityWorkbook(db, { propertyId, scope = 'proje
       { key: 'width', header: 'Width', minWidth: 11 },
       { key: 'length', header: 'Length', minWidth: 11 },
       { key: 'area', header: 'Area', minWidth: 14 },
+      { key: 'areaSqFt', header: 'Total Area (sq.ft)', minWidth: 16, align: 'right' },
       { key: 'frontage', header: 'Frontage', minWidth: 12 },
       { key: 'rearWidth', header: 'Rear Width', minWidth: 12 },
       { key: 'leftSideLength', header: 'Left Side Length', minWidth: 15 },
@@ -648,6 +660,8 @@ export async function buildPlotActivityWorkbook(db, { propertyId, scope = 'proje
       { key: 'roadWidth', header: 'Road Width', minWidth: 12 },
       { key: 'type', header: 'Plot Type', minWidth: 16 },
       { key: 'surveyNo', header: 'Survey No.', minWidth: 14 },
+      { key: 'pricePerSqFt', header: 'Price / sq.ft', minWidth: 14, align: 'right' },
+      { key: 'calculatedTotal', header: 'Total Plot Amount', minWidth: 17, align: 'right' },
       { key: 'listPrice', header: 'List Price', minWidth: 14, align: 'right' },
       { key: 'agreedPrice', header: 'Agreed Price', minWidth: 14, align: 'right' },
       { key: 'totalPaid', header: 'Total Paid', minWidth: 14, align: 'right' },
@@ -656,7 +670,8 @@ export async function buildPlotActivityWorkbook(db, { propertyId, scope = 'proje
       { key: 'docsCount', header: 'Documents', minWidth: 11, align: 'center' },
     ],
     rows: plotDetailsRows,
-    currencyCols: ['listPrice', 'agreedPrice', 'totalPaid', 'outstandingBalance'],
+    currencyCols: ['pricePerSqFt', 'calculatedTotal', 'listPrice', 'agreedPrice', 'totalPaid', 'outstandingBalance'],
+    intCols: ['areaSqFt'],
     statusCols: ['status'],
   })
 

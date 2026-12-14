@@ -4,6 +4,7 @@ import { round2, today } from './land.js'
 import { addSheet } from './landExport.js'
 import { loadCentralPayments } from './centralPayments.js'
 import { countsAsReceived } from './paymentLinks.js'
+import { plotPricing } from './plotMoney.js'
 import { plotHistoryRows, customerTimelineRows, brokerLogRows, sortHistory } from './history.js'
 
 // Only money that has actually arrived counts (pending clearance and failed payments do not)
@@ -76,7 +77,8 @@ export async function buildPaymentReportsData(db) {
       for (const p of plotPayments) matchedPaymentIds.add(p.id)
 
       const bookingLead = bk?.booking?.leadId ? leadMap.get(bk.booking.leadId) : null
-      const totalAmount = parseRupees(bk?.booking?.totalPrice) ?? parseRupees(pl.price) ?? (bookingLead?.dealValue != null ? Number(bookingLead.dealValue) : null)
+      const { areaSqFt, pricePerSqFt, calculatedTotal } = plotPricing(pl)
+      const totalAmount = parseRupees(bk?.booking?.totalPrice) ?? calculatedTotal ?? parseRupees(pl.price) ?? (bookingLead?.dealValue != null ? Number(bookingLead.dealValue) : null)
       const amountPaid = round2(plotPayments.filter(isReceived).reduce((s, p) => s + (Number(p.amount) || 0), 0))
       const pendingBalance = totalAmount != null ? round2(Math.max(totalAmount - amountPaid, 0)) : null
 
@@ -93,6 +95,9 @@ export async function buildPaymentReportsData(db) {
         plotNo,
         plotUid: uid || null,
         plotStatus: statusGroup,
+        areaSqFt,
+        pricePerSqFt,
+        calculatedTotal,
         buyerName: bk?.booking?.buyerName || bookingLead?.name || plotPayments[0]?.leadName || '',
         buyerPhone: bk?.booking?.phone || bookingLead?.phone || '',
         leadId: bk?.booking?.leadId || plotPayments[0]?.leadId || null,
@@ -306,6 +311,8 @@ export async function buildPlotPaymentsWorkbook(db, { filters = {}, scope = 'all
       { header: 'Plot Status', key: 'plotStatus', width: 14 },
       { header: 'Buyer / Customer', key: 'buyerName', width: 24 },
       { header: 'Phone', key: 'buyerPhone', width: 16 },
+      { header: 'Total Area (sq.ft)', key: 'areaSqFt', type: 'num', width: 16 },
+      { header: 'Price / sq.ft (₹)', key: 'pricePerSqFt', type: 'money' },
       { header: 'Total Amount (₹)', key: 'totalAmount', type: 'money', total: true },
       { header: 'Amount Paid (₹)', key: 'amountPaid', type: 'money', total: true },
       { header: 'Pending Balance (₹)', key: 'pendingBalance', type: 'money', total: true },
@@ -617,6 +624,9 @@ export async function buildCentralPaymentsWorkbook(db, { filters = {}, scope = '
       { header: 'Customer phone', key: 'customerPhone', width: 16 },
       { header: 'Project / Property', key: 'property', width: 24 },
       { header: 'Plot / Unit', key: 'plotDisplay', width: 14 },
+      { header: 'Total Area (sq.ft)', key: 'areaSqFt', type: 'num', width: 16 },
+      { header: 'Price / sq.ft (₹)', key: 'pricePerSqFt', type: 'money' },
+      { header: 'Total Plot Amount (₹)', key: 'plotTotalAmount', type: 'money' },
       { header: 'Payment Type', key: 'paymentFor', width: 20 },
       { header: 'Method', key: 'mode', width: 20 },
       { header: 'Reference / Txn ID', key: 'referenceNo', width: 20 },

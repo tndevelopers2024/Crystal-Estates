@@ -19,6 +19,31 @@ const amountOf = (v) => {
   return n != null && n > 0 ? n : null
 }
 
+/** Extract numeric square footage from e.g. 1200, "1200 sq.ft", "1,200". Ignores non-sqft units. */
+export function parseSqFt(value) {
+  if (value === null || value === undefined || value === '') return null
+  if (typeof value === 'number') return Number.isFinite(value) && value > 0 ? value : null
+  const s = String(value).trim().toLowerCase().replace(/,/g, '')
+  if (/cent|acre|hectare|ground|sq\.?\s*m|sq\.?\s*yd/.test(s)) return null
+  const m = s.match(/^(\d+(?:\.\d+)?)\s*(?:sq\.?\s*ft|sqft|sft|ft2)?$/)
+  if (!m) return null
+  const n = parseFloat(m[1])
+  return Number.isFinite(n) && n > 0 ? n : null
+}
+
+/** Dynamic per-plot pricing breakdown: pricePerSqFt, areaSqFt, and auto-calculated totalAmount. */
+export function plotPricing(plot) {
+  const areaSqFt = Number(plot?.areaSqFt) > 0 ? Number(plot.areaSqFt) : parseSqFt(plot?.area)
+  const pricePerSqFt = Number(plot?.pricePerSqFt) > 0 ? Number(plot.pricePerSqFt) : null
+  const calculatedTotal =
+    pricePerSqFt && areaSqFt
+      ? round2(pricePerSqFt * areaSqFt)
+      : Number(plot?.totalAmount) > 0
+        ? round2(Number(plot.totalAmount))
+        : null
+  return { areaSqFt, pricePerSqFt, calculatedTotal }
+}
+
 export function plotStatusOf({ rawStatus, buyer, total, paid }) {
   const raw = lower(rawStatus)
   if (paid > 0) return total != null && paid >= total ? 'Fully Paid' : 'Partially Paid'
@@ -88,13 +113,16 @@ export async function plotLedger(db, propertyId) {
       const paid = round2(list.filter(countsAsReceived).reduce((s, x) => s + x.amount, 0))
       const awaiting = round2(list.filter((x) => x.status === 'Pending clearance' || x.status === 'Pending').reduce((s, x) => s + x.amount, 0))
       const agreed = amountOf(booking?.totalPrice)
-      const total = agreed ?? amountOf(p.price)
+      const { areaSqFt, pricePerSqFt, calculatedTotal } = plotPricing(p)
+      const total = agreed ?? calculatedTotal ?? amountOf(p.price)
       const buyer = norm(booking?.buyerName)
       return {
         uid: p.uid || null,
         plotNo: p.plotNo,
         phase: p.phase || null,
         area: p.area || '',
+        areaSqFt,
+        pricePerSqFt,
         total,
         totalSource: agreed != null ? 'booking' : total != null ? 'list' : null,
         paid,

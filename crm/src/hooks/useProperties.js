@@ -29,6 +29,36 @@ export function useProperties() {
     loadDbPlots()
   }, [loadDbPlots])
 
+  useEffect(() => {
+    const onStatusChanged = (e) => {
+      const { propertyId, plotUid, plotNo, phase, status } = e?.detail || {}
+      if (!propertyId || !plotNo || !status) return
+      const samePlot = (pl, ph) =>
+        (plotUid && pl.uid === plotUid) ||
+        (String(pl.plotNo ?? '').trim().toLowerCase() === String(plotNo).trim().toLowerCase() &&
+          (!phase || !(pl.phase || ph) || String(pl.phase || ph).trim().toLowerCase() === String(phase).trim().toLowerCase()))
+      const patchList = (list, ph) =>
+        Array.isArray(list) ? list.map((pl) => (samePlot(pl, ph) ? { ...pl, status } : pl)) : list
+
+      setDbPlots((prev) =>
+        prev.map((prop) => {
+          if (prop.id !== propertyId && prop.projectId !== propertyId) return prop
+          const next = { ...prop }
+          if (Array.isArray(prop.plots)) next.plots = patchList(prop.plots)
+          if (Array.isArray(prop.layouts)) {
+            next.layouts = prop.layouts.map((l) => (l && Array.isArray(l.plots) ? { ...l, plots: patchList(l.plots, l.name) } : l))
+          }
+          if (Array.isArray(prop.phases)) {
+            next.phases = prop.phases.map((l) => (l && Array.isArray(l.plots) ? { ...l, plots: patchList(l.plots, l.name) } : l))
+          }
+          return next
+        }),
+      )
+    }
+    window.addEventListener('crystal:plot-status-changed', onStatusChanged)
+    return () => window.removeEventListener('crystal:plot-status-changed', onStatusChanged)
+  }, [])
+
   // Map real database plots without any injected dummy data or numbers
   const allProperties = useMemo(() => {
     return dbPlots.map((p, index) => {

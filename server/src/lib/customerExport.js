@@ -3,7 +3,7 @@ import { today, round2, commissionAmount } from './land.js'
 import { PARTIES, BOOKINGS, parseRupees } from './brokers.js'
 import { addSheet } from './landExport.js'
 import { addStatementSheet } from './statementSheet.js'
-import { plotStatusOf } from './plotMoney.js'
+import { plotStatusOf, plotPricing } from './plotMoney.js'
 import { countsAsReceived, plotsOfListing } from './paymentLinks.js'
 import { phoneKey } from './customers.js'
 import { customerTimelineRows, leadLogRows, plotHistoryRows, brokerLogRows, visitRows, paymentRecordRows, sortHistory, commissionPaymentsFor } from './history.js'
@@ -127,6 +127,7 @@ export async function buildCustomerWorkbook(db, { ids = [], q = '', status = 'al
     const plotLines = []
     for (const e of plotMap.values()) {
       const info = e.plotNo ? plotInfo(e.propertyId, e.plotNo, e.plotUid) : null
+      const pricing = info ? plotPricing(info) : { areaSqFt: null, pricePerSqFt: null, calculatedTotal: null }
       const onPlot = pays.filter((p) => e.plotNo && keyOf(p.propertyId, p.plotNo) === keyOf(e.propertyId, e.plotNo))
       const got = round2(onPlot.filter(countsAsReceived).reduce((s, p) => s + (Number(p.amount) || 0), 0))
       const agreed = parseRupees(e.booking?.totalPrice)
@@ -139,8 +140,11 @@ export async function buildCustomerWorkbook(db, { ids = [], q = '', status = 'al
         phase: e.phase || info?.phase || '',
         plotStatus: info?.status || '',
         area: info?.area || '',
+        areaSqFt: pricing.areaSqFt ?? null,
         facing: info?.facing || '',
-        listPrice: parseRupees(info?.price),
+        pricePerSqFt: pricing.pricePerSqFt ?? null,
+        calculatedTotal: pricing.calculatedTotal ?? null,
+        listPrice: pricing.calculatedTotal ?? parseRupees(info?.price),
         booking: e.booking ? `Booked by ${e.booking.buyerName}` : e.plotNo ? 'No booking recorded' : '',
         bookedOn: e.booking?.bookedOn || '',
         agreed: agreed ?? null,
@@ -158,16 +162,17 @@ export async function buildCustomerWorkbook(db, { ids = [], q = '', status = 'al
       const covered = new Set()
       const block = (e, mine) => {
         const info = e ? plotInfo(e.propertyId, e.plotNo, e.plotUid) : null
+        const pricing = info ? plotPricing(info) : { areaSqFt: null, pricePerSqFt: null, calculatedTotal: null }
         const paid = round2(mine.filter(countsAsReceived).reduce((t, x) => t + (Number(x.amount) || 0), 0))
         const onlyDeal = onPlots.length <= 1 ? deal : null
-        const total = parseRupees(e?.booking?.totalPrice) || (e ? onlyDeal || parseRupees(info?.price) : onlyDeal) || null
-        const area = parseFloat(String(info?.area || '').replace(/,/g, '')) || null
+        const total = parseRupees(e?.booking?.totalPrice) || (e ? onlyDeal || pricing.calculatedTotal || parseRupees(info?.price) : onlyDeal) || null
+        const area = pricing.areaSqFt ?? (parseFloat(String(info?.area || '').replace(/,/g, '')) || null)
         rows.statement.push({
           name: c.name,
           phone: c.phone,
           project: e ? projectName(e.propertyId, e.propertyName) : [...new Set([...plotMap.values()].map((x) => projectName(x.propertyId, x.propertyName)).filter(Boolean))].join(', '),
           plot: e ? e.plotNo : '—',
-          rate: total && area ? round2(total / area) : null,
+          rate: pricing.pricePerSqFt ?? (total && area ? round2(total / area) : null),
           area,
           total,
           status: e ? plotStatusOf({ rawStatus: info?.status, buyer: e.booking?.buyerName, total, paid }) : paid > 0 ? (total && paid >= total ? 'Fully Paid' : 'Partially Paid') : 'No plot yet',
@@ -462,7 +467,10 @@ export async function buildCustomerWorkbook(db, { ids = [], q = '', status = 'al
       { header: 'Phase', key: 'phase', width: 12 },
       { header: 'Plot status', key: 'plotStatus', width: 13 },
       { header: 'Area', key: 'area', width: 14 },
+      { header: 'Total area (sq.ft)', key: 'areaSqFt', type: 'num', width: 16 },
       { header: 'Facing', key: 'facing', width: 11 },
+      { header: 'Price / sq.ft (₹)', key: 'pricePerSqFt', type: 'money' },
+      { header: 'Total plot amount (₹)', key: 'calculatedTotal', type: 'money', total: true },
       { header: 'List price (₹)', key: 'listPrice', type: 'money' },
       { header: 'Booking', key: 'booking', width: 26 },
       dated('Booked on', 'bookedOn'),

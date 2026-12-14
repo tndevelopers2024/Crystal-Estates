@@ -35,6 +35,9 @@ const ACTIVITY_TYPES = new Set(['created', 'deleted', 'status', 'booking', 'paym
 
 const TRACKED_FIELDS = [
   ['status', 'Status'],
+  ['pricePerSqFt', 'Price / sq.ft'],
+  ['areaSqFt', 'Area (sq.ft)'],
+  ['totalAmount', 'Total plot amount'],
   ['price', 'Price'],
   ['facing', 'Facing'],
   ['area', 'Area'],
@@ -455,19 +458,113 @@ router.get('/ledger', async (req, res) => {
   }
 })
 
-/** Show a booked plot as Booked in the project (only moves it on from Available). */
-async function markPlotBooked(db, link) {
+const VALID_PLOT_STATUSES = ['Available', 'Booked', 'Sold', 'Blocked']
+function normalizePlotStatus(raw) {
+  const s = norm(raw).toLowerCase()
+  return VALID_PLOT_STATUSES.find((v) => v.toLowerCase() === s) || null
+}
+
+function summarizePlotCounts(plots = []) {
+  const st = (p) => norm(p?.status || 'Available').toLowerCase()
+  const available = plots.filter((p) => st(p) === 'available').length
+  return {
+    totalPlots: plots.length,
+    availablePlots: available,
+    available,
+    booked: plots.filter((p) => ['booked', 'reserved'].includes(st(p))).length,
+    sold: plots.filter((p) => ['sold', 'registered'].includes(st(p))).length,
+  }
+}
+
+/** Update a single plot's status across plots/layouts/phases, sync layout_metadata, and log to plot_activity. */
+async function updatePlotStatusInDb(db, link, nextStatus, { onlyFromAvailable = false, actor = null } = {}) {
   const prop = await db.collection('featured_plots').findOne({ $or: [{ id: link.propertyId }, { projectId: link.propertyId }] }, { projection: { _id: 0 } })
-  if (!prop) return
+  if (!prop) return { error: 'Project not found', statusCode: 404 }
   const same = (p, phase) =>
     (link.plotUid && p.uid === link.plotUid) ||
-    (norm(p.plotNo).toLowerCase() === norm(link.plotNo).toLowerCase() && (!link.phase || !(p.phase || phase) || norm(p.phase || phase) === norm(link.phase)))
-  const mark = (list, phase) => list.map((p) => (same(p, phase) && /^(available)?$/i.test(norm(p.status)) ? { ...p, status: 'Booked' } : p))
+    (norm(p.plotNo).toLowerCase() === norm(link.plotNo).toLowerCase() && (!link.phase || !(p.phase || phase) || norm(p.phase || phase).toLowerCase() === norm(link.phase).toLowerCase()))
+
+  let matched = false
+  let prevStatus = null
+  const nowIso = new Date().toISOString()
+  const apply = (list, phase) =>
+    list.map((p) => {
+      if (!same(p, phase)) return p
+      matched = true
+      if (prevStatus === null) prevStatus = norm(p.status) || 'Available'
+      if (onlyFromAvailable && !/^(available)?$/i.test(norm(p.status))) return p
+      return { ...p, status: nextStatus, updatedAt: nowIso }
+    })
+
   const set = { updatedAt: new Date() }
-  if (Array.isArray(prop.plots)) set.plots = mark(prop.plots)
-  for (const key of ['layouts', 'phases']) if (Array.isArray(prop[key])) set[key] = prop[key].map((l) => (Array.isArray(l?.plots) ? { ...l, plots: mark(l.plots, l.name) } : l))
+  let allPlots = Array.isArray(prop.plots) ? apply(prop.plots) : null
+  if (allPlots) set.plots = allPlots
+  for (const key of ['layouts', 'phases']) {
+    if (Array.isArray(prop[key])) {
+      set[key] = prop[key].map((l) => {
+        if (!Array.isArray(l?.plots)) return l
+        const nextList = apply(l.plots, l.name)
+        const cs = summarizePlotCounts(nextList)
+        return { ...l, plots: nextList, totalPlots: cs.totalPlots, availablePlots: cs.availablePlots }
+      })
+      if (!allPlots && key === 'layouts') allPlots = set[key].flatMap((l) => l.plots || [])
+    }
+  }
+  if (!matched) return { error: `Plot ${link.plotNo} not found`, statusCode: 404 }
+  if (allPlots) Object.assign(set, summarizePlotCounts(allPlots))
+
   await db.collection('featured_plots').updateOne(prop.id ? { id: prop.id } : { projectId: prop.projectId }, { $set: set })
+
+  const layoutSlug = norm(prop.layoutSlug || prop.slug)
+  if (layoutSlug && set.plots) {
+    const metaSet = { plots: set.plots, updatedAt: new Date() }
+    if (set.layouts) metaSet.layouts = set.layouts
+    if (set.phases) metaSet.phases = set.phases
+    await db.collection('layout_metadata').updateMany({ slug: layoutSlug }, { $set: metaSet }).catch(() => {})
+  }
+
+  if (!onlyFromAvailable && prevStatus && prevStatus !== nextStatus) {
+    await db.collection(COLLECTION).insertOne({
+      id: `pa-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      propertyId: prop.id || prop.projectId,
+      propertyName: norm(prop.name),
+      phase: link.phase || null,
+      plotUid: link.plotUid || null,
+      plotNo: norm(link.plotNo),
+      type: 'status',
+      title: `Status changed to ${nextStatus}`,
+      changes: [{ field: 'status', label: 'Status', from: prevStatus, to: nextStatus }],
+      actor: sanitizeActor(actor),
+      createdAt: new Date(),
+    })
+  }
+  return { success: true, status: nextStatus, previousStatus: prevStatus, propertyId: prop.id || prop.projectId, plotNo: norm(link.plotNo), plotUid: link.plotUid || null }
 }
+
+/** Show a booked plot as Booked in the project (only moves it on from Available). */
+async function markPlotBooked(db, link) {
+  await updatePlotStatusInDb(db, link, 'Booked', { onlyFromAvailable: true })
+}
+
+/** PATCH /api/plot-activity/status — update one plot's status from any CRM plot picker. */
+router.patch('/status', async (req, res) => {
+  try {
+    const { propertyId, plotUid, plotNo, phase, status, actor } = req.body || {}
+    if (!propertyId || !norm(plotNo)) {
+      return res.status(400).json({ success: false, error: 'propertyId and plotNo are required' })
+    }
+    const nextStatus = normalizePlotStatus(status)
+    if (!nextStatus) {
+      return res.status(400).json({ success: false, error: `Status must be one of: ${VALID_PLOT_STATUSES.join(', ')}` })
+    }
+    const result = await updatePlotStatusInDb(await getDb(), { propertyId, plotUid, plotNo, phase }, nextStatus, { actor })
+    if (result.error) return res.status(result.statusCode || 400).json({ success: false, error: result.error })
+    return res.json(result)
+  } catch (err) {
+    console.error('Error updating plot status:', err.message)
+    return res.status(500).json({ success: false, error: err.message })
+  }
+})
 
 /**
  * POST /api/plot-activity/book

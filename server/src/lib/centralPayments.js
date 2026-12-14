@@ -1,5 +1,6 @@
 import { round2 } from './land.js'
-import { countsAsReceived } from './paymentLinks.js'
+import { countsAsReceived, plotsOfListing } from './paymentLinks.js'
+import { matchPlot, plotPricing } from './plotMoney.js'
 
 const toIsoDate = (v) => {
   if (!v) return ''
@@ -39,9 +40,9 @@ export async function loadCentralPayments(db) {
     db.collection('leads').find({}, { projection: { _id: 0, id: 1, name: 1, phone: 1, email: 1, customerId: 1, dealValue: 1, referral: 1, property: 1, propertyId: 1 } }).toArray(),
     db.collection('customers').find({}, { projection: { _id: 0, id: 1, name: 1, phone: 1, email: 1, dealValue: 1, referral: 1 } }).toArray(),
     db.collection('land_parties').find({ type: 'broker' }, { projection: { _id: 0, id: 1, name: 1, phone: 1 } }).toArray(),
-    db.collection('land_plots').find({}, { projection: { _id: 0, id: 1, projectId: 1, plotNo: 1, customer: 1, brokerId: 1, salePrice: 1 } }).toArray(),
+    db.collection('land_plots').find({}, { projection: { _id: 0, id: 1, projectId: 1, plotNo: 1, customer: 1, brokerId: 1, salePrice: 1, area: 1, rate: 1, listPrice: 1 } }).toArray(),
     db.collection('land_projects').find({}, { projection: { _id: 0, id: 1, name: 1 } }).toArray(),
-    db.collection('featured_plots').find({}, { projection: { _id: 0, id: 1, projectId: 1, name: 1 } }).toArray(),
+    db.collection('featured_plots').find({}, { projection: { _id: 0, id: 1, projectId: 1, name: 1, plots: 1, layouts: 1, phases: 1 } }).toArray(),
   ])
 
   const leadMap = new Map(leads.map((l) => [l.id, l]))
@@ -50,9 +51,25 @@ export async function loadCentralPayments(db) {
   const landPlotMap = new Map(landPlots.map((p) => [p.id, p]))
   const landProjMap = new Map(landProjects.map((p) => [p.id, p]))
   const propMap = new Map()
+  const propPlotsMap = new Map()
   for (const fp of featuredPlots) {
-    if (fp.id) propMap.set(fp.id, fp)
-    if (fp.projectId) propMap.set(fp.projectId, fp)
+    const plist = plotsOfListing(fp)
+    if (fp.id) {
+      propMap.set(fp.id, fp)
+      propPlotsMap.set(fp.id, plist)
+    }
+    if (fp.projectId) {
+      propMap.set(fp.projectId, fp)
+      propPlotsMap.set(fp.projectId, plist)
+    }
+  }
+  const plotPricingFor = (propertyId, rec) => {
+    const plist = propertyId ? propPlotsMap.get(propertyId) : null
+    if (!plist || (!rec?.plotNo && !rec?.plotUid)) return { areaSqFt: null, pricePerSqFt: null, plotTotalAmount: null }
+    const pl = matchPlot(plist, rec)
+    if (!pl) return { areaSqFt: null, pricePerSqFt: null, plotTotalAmount: null }
+    const { areaSqFt, pricePerSqFt, calculatedTotal } = plotPricing(pl)
+    return { areaSqFt, pricePerSqFt, plotTotalAmount: calculatedTotal }
   }
 
   // Received totals per lead & customer for pending balance calculation
@@ -76,9 +93,11 @@ export async function loadCentralPayments(db) {
     const deal = lead?.dealValue != null ? Number(lead.dealValue) : cust?.dealValue != null ? Number(cust.dealValue) : null
     const got = p.leadId ? (receivedByLead.get(p.leadId) || 0) : p.customerId ? (receivedByCust.get(p.customerId) || 0) : 0
     const prop = p.propertyId ? propMap.get(p.propertyId) : null
+    const pricing = plotPricingFor(p.propertyId || prop?.id || lead?.propertyId, p)
 
     out.push({
       ...p,
+      ...pricing,
       sourceModule: p.plotLinked ? 'Plot' : p.customerId && !p.leadId ? 'Customer' : 'Lead / Customer',
       editable: true,
       editKind: 'core',
@@ -104,8 +123,10 @@ export async function loadCentralPayments(db) {
     const brokerId = lead?.referral?.brokerId || cust?.referral?.brokerId || null
     const broker = brokerId ? brokerMap.get(brokerId) : null
     const prop = a.propertyId ? propMap.get(a.propertyId) : null
+    const pricing = plotPricingFor(a.propertyId || prop?.id, a)
     out.push({
       id: a.id,
+      ...pricing,
       sourceModule: 'Plot',
       editable: true,
       editKind: 'plot_activity',
@@ -176,8 +197,12 @@ export async function loadCentralPayments(db) {
     const plot = landPlotMap.get(lp.plotId)
     const proj = landProjMap.get(lp.projectId || plot?.projectId)
     const broker = plot?.brokerId ? brokerMap.get(plot.brokerId) : null
+    const lpPricing = plot ? plotPricing({ areaSqFt: plot.area, pricePerSqFt: plot.rate, totalAmount: plot.listPrice }) : { areaSqFt: null, pricePerSqFt: null, calculatedTotal: null }
     out.push({
       id: lp.id,
+      areaSqFt: lpPricing.areaSqFt,
+      pricePerSqFt: lpPricing.pricePerSqFt,
+      plotTotalAmount: lpPricing.calculatedTotal,
       sourceModule: 'Land Management',
       editable: false,
       editKind: 'land_payment',

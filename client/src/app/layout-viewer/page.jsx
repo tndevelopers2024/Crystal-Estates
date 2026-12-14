@@ -29,7 +29,7 @@ function LayoutViewerContent() {
 
         if (slugParam) {
           // 1. Try fetching layout by slug
-          const layoutRes = await fetch(`/api/plots/layout/${slugParam}`)
+          const layoutRes = await fetch(`/api/plots/layout/${slugParam}`, { cache: 'no-store' })
           if (layoutRes.ok) {
             const data = await layoutRes.json()
             if (data.success && isMounted) {
@@ -55,7 +55,7 @@ function LayoutViewerContent() {
           }
 
           // 2. Try fetching project by id/slug
-          const projRes = await fetch(`/api/plots/${slugParam}`)
+          const projRes = await fetch(`/api/plots/${slugParam}`, { cache: 'no-store' })
           if (projRes.ok) {
             const data = await projRes.json()
             if (data.success && data.plot && isMounted) {

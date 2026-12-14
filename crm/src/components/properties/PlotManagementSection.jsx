@@ -1,7 +1,7 @@
 import React, { useState, useMemo } from 'react'
 import { Plus, Edit2, Trash2, Layers } from 'lucide-react'
 import AddPlotModal from './AddPlotModal'
-import { ensurePlotUids, newPlotUid, summarizePlotStatuses } from '../../lib/plotUtils'
+import { ensurePlotUids, newPlotUid, summarizePlotStatuses, calcPlotTotal, formatRupees } from '../../lib/plotUtils'
 import { useDialog } from '../../context/DialogContext'
 
 const STATUS_BADGES = {
@@ -182,8 +182,21 @@ export default function PlotManagementSection({ plots: rawPlots = [], onChange, 
                     </td>
 
                     {/* Price */}
-                    <td className="py-2.5 px-3.5 font-bold text-slate-900">
-                      {plot.price || 'TBD'}
+                    <td className="py-2.5 px-3.5">
+                      {(() => {
+                        const calc = calcPlotTotal(plot.pricePerSqFt, plot.areaSqFt)
+                        const displayTotal = calc != null ? formatRupees(calc) : (plot.totalAmount != null ? formatRupees(plot.totalAmount) : (plot.price || 'TBD'))
+                        return (
+                          <>
+                            <div className="font-bold text-slate-900 tabular-nums">{displayTotal}</div>
+                            {plot.pricePerSqFt != null && plot.pricePerSqFt !== '' && (
+                              <div className="text-[11px] text-slate-500 tabular-nums">
+                                {formatRupees(plot.pricePerSqFt)} / sq.ft
+                              </div>
+                            )}
+                          </>
+                        )
+                      })()}
                     </td>
 
                     {/* SVG Path snippet */}

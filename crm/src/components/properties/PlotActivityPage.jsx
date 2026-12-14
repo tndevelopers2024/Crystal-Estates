@@ -25,6 +25,7 @@ import {
 import { fetchPlotActivity, fetchPlotActivitySummary, addPlotActivity, exportPlotActivityExcel, getDocumentShareUrl } from '../../lib/api'
 import { ensurePlotUids, formatRupees, plotsForPhase, statusGroup } from '../../lib/plotUtils'
 import { useAuth } from '../../context/AuthContext'
+import PlotStatusCard from '../common/PlotStatusCard'
 
 const STATUS_BADGE = {
   Available: 'bg-emerald-50 text-emerald-700 border-emerald-200',
@@ -694,6 +695,10 @@ export default function PlotActivityPage({ properties = [], loading = false, onS
                   <RefreshCw className={`w-3.5 h-3.5 ${historyLoading ? 'animate-spin' : ''}`} />
                   Refresh
                 </button>
+              </div>
+
+              <div className="px-4 sm:px-5 pt-3">
+                <PlotStatusCard propertyId={propId} plotUid={selectedPlot.uid} plotNo={selectedPlot.plotNo} phase={phaseName} />
               </div>
 
               {/* Category Tabs */}

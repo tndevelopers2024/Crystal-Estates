@@ -133,6 +133,41 @@ export function formatRupees(n) {
   return `₹${Math.round(Number(n)).toLocaleString('en-IN')}`
 }
 
+/** Parse a positive decimal number from input/string, or null when empty/invalid. */
+export function positiveNumber(value) {
+  if (value === null || value === undefined || value === '') return null
+  const n = typeof value === 'number' ? value : Number(String(value).replace(/,/g, '').trim())
+  return Number.isFinite(n) && n > 0 ? n : null
+}
+
+/** Extract numeric square footage from e.g. "1200 sq.ft" or "1,200". Ignores non-sqft units like cents/acres. */
+export function parseSqFt(value) {
+  if (value === null || value === undefined || value === '') return null
+  if (typeof value === 'number') return Number.isFinite(value) && value > 0 ? value : null
+  const s = String(value).trim().toLowerCase().replace(/,/g, '')
+  if (/cent|acre|hectare|ground|sq\.?\s*m|sq\.?\s*yd/.test(s)) return null
+  const m = s.match(/^(\d+(?:\.\d+)?)\s*(?:sq\.?\s*ft|sqft|sft|ft2)?$/)
+  if (!m) return null
+  const n = parseFloat(m[1])
+  return Number.isFinite(n) && n > 0 ? n : null
+}
+
+/** Auto-calculate total plot amount = pricePerSqFt × areaSqFt, or null when incomplete. */
+export function calcPlotTotal(pricePerSqFt, areaSqFt) {
+  const rate = positiveNumber(pricePerSqFt)
+  const area = positiveNumber(areaSqFt)
+  if (rate == null || area == null) return null
+  return Math.round(rate * area * 100) / 100
+}
+
+/** Canonical plot status options shared across every plot picker, map, and panel. */
+export const PLOT_STATUS_OPTIONS = [
+  { id: 'Available', fill: '#67E8F9', stroke: '#0284C7', chip: 'bg-sky-50 text-sky-700 border-sky-200' },
+  { id: 'Booked', fill: '#FCD34D', stroke: '#B45309', chip: 'bg-amber-50 text-amber-800 border-amber-200' },
+  { id: 'Sold', fill: '#FCA5A5', stroke: '#DC2626', chip: 'bg-rose-50 text-rose-700 border-rose-200' },
+  { id: 'Blocked', fill: '#CBD5E1', stroke: '#475569', chip: 'bg-slate-100 text-slate-700 border-slate-200' },
+]
+
 /** Same as summarizePlotStatuses but returns the plot's display group. */
 export function statusGroup(status) {
   const s = String(status || 'Available').trim().toLowerCase()

@@ -53,7 +53,11 @@ import {
   samePlotNo,
   parseRupees,
   formatRupees,
+  parseSqFt,
+  calcPlotTotal,
+  positiveNumber,
   statusGroup,
+  PLOT_STATUS_OPTIONS,
 } from '../../lib/plotUtils'
 import { useAuth } from '../../context/AuthContext'
 import { uploadPlotDocument } from '../../lib/plotDocumentsApi'
@@ -71,12 +75,7 @@ import Layout3DView from '../layout3d/Layout3DView'
 import ReceiptButtons from '../common/ReceiptButtons'
 import PlotStatusCard, { PlotPayBadge, usePlotLedger, findLedgerPlot } from '../common/PlotStatusCard'
 
-const STATUSES = [
-  { id: 'Available', fill: '#67E8F9', stroke: '#0284C7', chip: 'bg-sky-50 text-sky-700 border-sky-200' },
-  { id: 'Booked', fill: '#FCD34D', stroke: '#B45309', chip: 'bg-amber-50 text-amber-800 border-amber-200' },
-  { id: 'Sold', fill: '#FCA5A5', stroke: '#DC2626', chip: 'bg-rose-50 text-rose-700 border-rose-200' },
-  { id: 'Blocked', fill: '#CBD5E1', stroke: '#475569', chip: 'bg-slate-100 text-slate-700 border-slate-200' },
-]
+const STATUSES = PLOT_STATUS_OPTIONS
 const statusCfg = (s) => STATUSES.find((x) => x.id === statusGroup(s)) || STATUSES[0]
 
 const FACINGS = ['East', 'North', 'West', 'South', 'North-East', 'North-West', 'South-East', 'South-West']
@@ -368,11 +367,13 @@ const EMPTY_DETAILS = {
   status: 'Available',
   facing: 'East',
   area: '',
+  areaSqFt: '',
   dimensions: '',
   frontage: '',
   rearWidth: '',
   leftSideLength: '',
   rightSideLength: '',
+  pricePerSqFt: '',
   price: '',
   roadWidth: '',
   type: 'Residential Plot',
@@ -439,25 +440,41 @@ function PlotPanel({ property, plot, isNew, phaseName, existingPlots, onSavePlot
       setDetails(EMPTY_DETAILS)
       setBooking({})
     } else if (plot) {
+      const parsedSqFt = plot.areaSqFt != null && plot.areaSqFt !== '' ? plot.areaSqFt : parseSqFt(plot.area)
+      const rate = plot.pricePerSqFt != null && plot.pricePerSqFt !== '' ? plot.pricePerSqFt : ''
+      const autoTotal = calcPlotTotal(rate, parsedSqFt)
       setDetails({
         plotNo: String(plot.plotNo ?? ''),
         status: plot.status || 'Available',
         facing: plot.facing || 'East',
         area: plot.area || '',
+        areaSqFt: parsedSqFt != null ? String(parsedSqFt) : '',
         dimensions: plot.dimensions || '',
         frontage: plot.frontage || '',
         rearWidth: plot.rearWidth || '',
         leftSideLength: plot.leftSideLength || '',
         rightSideLength: plot.rightSideLength || '',
-        price: plot.price != null ? String(plot.price) : '',
+        pricePerSqFt: rate !== '' ? String(rate) : '',
+        price: autoTotal != null ? String(autoTotal) : (plot.price != null ? String(plot.price) : ''),
         roadWidth: plot.roadWidth || '',
         type: plot.type || 'Residential Plot',
         surveyNo: plot.surveyNo || '',
         svgPath: plot.svgPath || '',
       })
-      setBooking({ ...(plot?.booking || {}) })
+      const existingBooking = { ...(plot?.booking || {}) }
+      if (!existingBooking.totalPrice && autoTotal != null) {
+        existingBooking.totalPrice = String(autoTotal)
+      }
+      setBooking(existingBooking)
     }
   }, [plot?.uid, isNew])
+
+  // Keep status dropdown in sync if plot.status changes externally (e.g. quick-status toggle or booking)
+  useEffect(() => {
+    if (!isNew && plot?.status) {
+      setDetails((d) => (d.status === plot.status ? d : { ...d, status: plot.status }))
+    }
+  }, [plot?.status, isNew])
 
   useEffect(() => {
     if ((tab !== 'booking' && tab !== 'payments') || isNew || allLeads) return undefined
@@ -520,7 +537,8 @@ function PlotPanel({ property, plot, isNew, phaseName, existingPlots, onSavePlot
     return [...logged, ...legacy].sort((a, b) => new Date(b.date) - new Date(a.date))
   }, [history])
 
-  const agreed = parseRupees(booking.totalPrice) ?? parseRupees(plot?.booking?.totalPrice) ?? parseRupees(plot?.price)
+  const plotAutoTotal = calcPlotTotal(plot?.pricePerSqFt, plot?.areaSqFt ?? parseSqFt(plot?.area))
+  const agreed = parseRupees(booking.totalPrice) ?? parseRupees(plot?.booking?.totalPrice) ?? parseRupees(plot?.totalAmount) ?? plotAutoTotal ?? parseRupees(plot?.price)
   // Only money that has been received counts; pending clearance and failed payments do not
   const received = payments.filter((p) => p.status === 'Received').reduce((s, p) => s + p.amount, 0)
   const balance = agreed != null ? Math.max(agreed - received, 0) : null
@@ -541,6 +559,12 @@ function PlotPanel({ property, plot, isNew, phaseName, existingPlots, onSavePlot
     }
   }
 
+  const handleQuickStatusChange = async (nextStatus) => {
+    if (isNew || !plot || saving || statusGroup(plot.status) === nextStatus) return
+    setDetails((d) => ({ ...d, status: nextStatus }))
+    await save({ ...plot, status: nextStatus, updatedAt: new Date().toISOString() }, `Plot ${plot.plotNo} marked as ${nextStatus}`)
+  }
+
   const handleDetailsSubmit = async (e) => {
     e.preventDefault()
     const plotNo = details.plotNo.trim()
@@ -552,11 +576,21 @@ function PlotPanel({ property, plot, isNew, phaseName, existingPlots, onSavePlot
     const path = cleanPathData(details.svgPath)
     const c = path ? computePathCentroid(path) : null
     const [w, l] = details.dimensions.split(/x|×/i)
+    const areaSqFt = positiveNumber(details.areaSqFt)
+    const pricePerSqFt = positiveNumber(details.pricePerSqFt)
+    const totalAmount = calcPlotTotal(pricePerSqFt, areaSqFt)
+    const areaText = details.area.trim() || (areaSqFt != null ? `${areaSqFt} sq.ft` : '')
+    const priceText = totalAmount != null ? String(totalAmount) : details.price.trim()
     const base = isNew ? { id: `plot-${plotNo}`, uid: newPlotUid(phaseName, plotNo) } : plot
     const next = {
       ...base,
       ...details,
       plotNo,
+      area: areaText,
+      areaSqFt,
+      pricePerSqFt,
+      totalAmount,
+      price: priceText,
       svgPath: path,
       width: (w || '').trim(),
       length: (l || '').trim(),
@@ -769,9 +803,35 @@ function PlotPanel({ property, plot, isNew, phaseName, existingPlots, onSavePlot
             {isNew ? 'New plot' : `Plot ${plot.plotNo}`}
           </h2>
           {!isNew && (
-            <div className="mt-2 flex flex-wrap items-center gap-2">
-              <StatusChip status={plot.status} />
-              {plot.booking?.buyerName && <span className="text-xs text-slate-600">Booked by <strong>{plot.booking.buyerName}</strong></span>}
+            <div className="mt-2.5 space-y-2">
+              <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Change plot status">
+                {STATUSES.map((s) => {
+                  const active = statusGroup(plot.status) === s.id
+                  return (
+                    <button
+                      key={s.id}
+                      type="button"
+                      disabled={saving}
+                      onClick={() => handleQuickStatusChange(s.id)}
+                      aria-pressed={active}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border transition cursor-pointer disabled:opacity-60 ${
+                        active
+                          ? `${s.chip} ring-2 ring-offset-1 ring-slate-900/15`
+                          : 'bg-white text-slate-500 border-slate-200 hover:border-slate-300 hover:text-slate-800'
+                      }`}
+                    >
+                      <span className="w-1.5 h-1.5 rounded-full" style={{ background: s.stroke }} />
+                      {s.id}
+                    </button>
+                  )
+                })}
+                {saving && <Loader2 className="w-3.5 h-3.5 animate-spin text-slate-400 ml-1" />}
+              </div>
+              {plot.booking?.buyerName && (
+                <p className="text-xs text-slate-600">
+                  Booked by <strong>{plot.booking.buyerName}</strong>
+                </p>
+              )}
             </div>
           )}
         </div>
@@ -860,10 +920,6 @@ function PlotPanel({ property, plot, isNew, phaseName, existingPlots, onSavePlot
                   </select>
                 </div>
                 <div>
-                  <label htmlFor="pp-price" className={labelCls}>List price</label>
-                  <input id="pp-price" className={inputCls} value={details.price} onChange={setD('price')} placeholder="e.g. ₹ 42 Lakhs" />
-                </div>
-                <div>
                   <label htmlFor="pp-road" className={labelCls}>Road width</label>
                   <input id="pp-road" className={inputCls} value={details.roadWidth} onChange={setD('roadWidth')} placeholder="e.g. 30 ft" />
                 </div>
@@ -873,9 +929,78 @@ function PlotPanel({ property, plot, isNew, phaseName, existingPlots, onSavePlot
                     {(PLOT_TYPES.includes(details.type) ? PLOT_TYPES : [details.type, ...PLOT_TYPES]).map((t) => <option key={t} value={t}>{t}</option>)}
                   </select>
                 </div>
-                <div className="sm:col-span-2">
+                <div>
                   <label htmlFor="pp-survey" className={labelCls}>Survey number</label>
                   <input id="pp-survey" className={inputCls} value={details.surveyNo} onChange={setD('surveyNo')} />
+                </div>
+                <div className="sm:col-span-2 rounded-xl border border-emerald-200/80 bg-emerald-50/40 p-4 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-bold text-[#0F3D2E] uppercase tracking-wider">Plot payment &amp; pricing details</p>
+                    <span className="text-[11px] text-slate-500">Auto-calculated</span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label htmlFor="pp-area-sqft" className={labelCls}>Total area (sq.ft)</label>
+                      <input
+                        id="pp-area-sqft"
+                        type="number"
+                        min="0"
+                        step="any"
+                        inputMode="decimal"
+                        className={inputCls}
+                        value={details.areaSqFt}
+                        onChange={(e) => {
+                          const v = e.target.value
+                          setDetails((d) => ({
+                            ...d,
+                            areaSqFt: v,
+                            area: v.trim() ? `${v.trim()} sq.ft` : d.area,
+                          }))
+                        }}
+                        placeholder="e.g. 1200"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="pp-rate" className={labelCls}>Price per sq.ft (₹)</label>
+                      <input
+                        id="pp-rate"
+                        type="number"
+                        min="0"
+                        step="any"
+                        inputMode="decimal"
+                        className={inputCls}
+                        value={details.pricePerSqFt}
+                        onChange={setD('pricePerSqFt')}
+                        placeholder="e.g. 3500"
+                      />
+                    </div>
+                  </div>
+                  {(() => {
+                    const autoTotal = calcPlotTotal(details.pricePerSqFt, details.areaSqFt)
+                    return (
+                      <div className="rounded-lg bg-white border border-slate-200 px-3.5 py-2.5 flex items-center justify-between gap-3">
+                        <div>
+                          <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Total plot amount</p>
+                          {autoTotal != null ? (
+                            <p className="text-[11px] text-slate-500 mt-0.5">
+                              {Number(details.areaSqFt).toLocaleString('en-IN')} sq.ft × {formatRupees(details.pricePerSqFt)} / sq.ft
+                            </p>
+                          ) : (
+                            <p className="text-[11px] text-slate-400 mt-0.5">Enter total area (sq.ft) and price per sq.ft</p>
+                          )}
+                        </div>
+                        <p className="text-base font-extrabold text-[#0F3D2E] tabular-nums shrink-0">
+                          {autoTotal != null ? formatRupees(autoTotal) : (details.price ? formatRupees(parseRupees(details.price)) : '—')}
+                        </p>
+                      </div>
+                    )
+                  })()}
+                  {calcPlotTotal(details.pricePerSqFt, details.areaSqFt) == null && (
+                    <div>
+                      <label htmlFor="pp-price" className={labelCls}>List price (manual fallback)</label>
+                      <input id="pp-price" className={inputCls} value={details.price} onChange={setD('price')} placeholder="e.g. ₹ 42 Lakhs" />
+                    </div>
+                  )}
                 </div>
                 <div className="sm:col-span-2">
                   <label htmlFor="pp-path" className={labelCls}>Boundary on layout (SVG path, optional)</label>
@@ -940,7 +1065,9 @@ function PlotPanel({ property, plot, isNew, phaseName, existingPlots, onSavePlot
                 ['Road width', plot.roadWidth],
                 ['Plot type', plot.type],
                 ['Survey no.', plot.surveyNo],
-                ['List price', plot.price || 'On request'],
+                ['Total area (sq.ft)', plot.areaSqFt != null ? `${Number(plot.areaSqFt).toLocaleString('en-IN')} sq.ft` : plot.area],
+                ['Price per sq.ft', plot.pricePerSqFt != null ? `${formatRupees(plot.pricePerSqFt)} / sq.ft` : '—'],
+                ['Total plot amount', plotAutoTotal != null ? formatRupees(plotAutoTotal) : (plot.totalAmount != null ? formatRupees(plot.totalAmount) : (plot.price || 'On request'))],
                 ['Balance due', balance != null ? formatRupees(balance) : '—'],
               ].map(([k, v]) => (
                 <div key={k} className="bg-white p-3">
@@ -1047,6 +1174,11 @@ function PlotPanel({ property, plot, isNew, phaseName, existingPlots, onSavePlot
                   <IndianRupee className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input id="pb-total" className={`${inputCls} pl-9`} value={booking.totalPrice || ''} onChange={setB('totalPrice')} placeholder="e.g. 4200000 or 42 Lakhs" />
                 </div>
+                {plotAutoTotal != null && (
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    Plot rate: {Number(plot.areaSqFt ?? parseSqFt(plot.area)).toLocaleString('en-IN')} sq.ft × {formatRupees(plot.pricePerSqFt)}/sq.ft = <strong>{formatRupees(plotAutoTotal)}</strong>
+                  </p>
+                )}
               </div>
               <div className="sm:col-span-2">
                 <label htmlFor="pb-notes" className={labelCls}>Booking notes</label>
@@ -1472,6 +1604,14 @@ export default function PlotsPage({ property, onPropertyUpdated, onShowToast, on
     const exists = plots.some((p) => p.uid === plot.uid)
     const next = exists ? plots.map((p) => (p.uid === plot.uid ? plot : p)) : [...plots, plot]
     await persist(next)
+    setMoneyVersion((v) => v + 1)
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('crystal:plot-status-changed', {
+          detail: { propertyId: propId, plotUid: plot.uid, plotNo: plot.plotNo, phase: plot.phase, status: plot.status },
+        }),
+      )
+    }
     setCreating(false)
     setSelectedUid(plot.uid)
   }
