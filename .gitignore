@@ -34,7 +34,11 @@ crm/.env*.local
 # Test directories & test runners
 test/
 tests/
-!crm/tests/
+test-unit/
+server/test-unit/
+crm/tests/
+crm/playwright.config.js
+playwright.config.*
 __tests__/
 coverage/
 playwright-report/
