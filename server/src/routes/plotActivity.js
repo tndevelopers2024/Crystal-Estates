@@ -1,3 +1,4 @@
+import { emailProblem, nameProblem, phoneProblem } from '../lib/validate.js'
 import { Router } from 'express'
 import { getDb } from '../config/db.js'
 import { actorOf } from '../lib/land.js'
@@ -396,6 +397,11 @@ router.put('/booking', async (req, res) => {
     if (!booking || !norm(booking.buyerName)) {
       return res.status(400).json({ success: false, error: "Buyer's name is required" })
     }
+    const price = norm(booking.totalPrice)
+    const bad =
+      nameProblem(booking.buyerName, "buyer's name") || phoneProblem(booking.phone) || emailProblem(booking.email) ||
+      (price && !(parseRupees(price) > 0) ? 'Enter the total plot amount as a number.' : null)
+    if (bad) return res.status(400).json({ success: false, error: bad })
 
     const clean = {}
     for (const [field] of BOOKING_FIELDS) clean[field] = norm(booking[field]).slice(0, field === 'notes' ? 2000 : 200)
@@ -588,7 +594,9 @@ router.post('/book', async (req, res) => {
     const email = norm(info.email).slice(0, 160)
     const total = parseRupees(info.totalPrice)
     if (!buyerName) return res.status(400).json({ success: false, error: "Enter the buyer's name." })
-    if (!phoneKey(phone) && !emailKey(email)) return res.status(400).json({ success: false, error: 'Add the buyer’s phone number or email.' })
+    if (!phone && !email) return res.status(400).json({ success: false, error: 'Add the buyer’s phone number or email.' })
+    const contactBad = nameProblem(buyerName, "buyer's name") || phoneProblem(info.phone) || emailProblem(info.email)
+    if (contactBad) return res.status(400).json({ success: false, error: contactBad })
     if (!(total > 0)) return res.status(400).json({ success: false, error: 'Enter the total plot amount.' })
     const hasAdvance = norm(adv.amount) !== ''
     const advance = hasAdvance ? Number(String(adv.amount).replace(/,/g, '')) : 0

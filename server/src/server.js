@@ -1,3 +1,4 @@
+import { cleanPhone, emailProblem, nameProblem, phoneProblem, textOf } from './lib/validate.js'
 import express from 'express'
 import cors from 'cors'
 import compression from 'compression'
@@ -256,13 +257,16 @@ app.get('/api/testimonials', (req, res) => {
 app.post('/api/enquiry', async (req, res) => {
   try {
     const body = req.body || {}
-    const name = (body.name || body.ownerName || '').trim()
-    const phone = (body.phone || '').trim()
-    const email = (body.email || '').trim()
+    const name = textOf(body.name || body.ownerName)
+    const rawPhone = textOf(body.phone)
+    const email = textOf(body.email)
 
-    if (!name || !phone) {
+    if (!name || !rawPhone) {
       return res.status(400).json({ success: false, error: 'Name and phone number are required' })
     }
+    const bad = nameProblem(name) || phoneProblem(rawPhone) || emailProblem(email)
+    if (bad) return res.status(400).json({ success: false, error: bad })
+    const phone = cleanPhone(rawPhone)
 
     const db = await getDb()
     const id = `lead-${Date.now()}`
@@ -484,6 +488,9 @@ app.use((req, res) => {
 
 // Global Error Handler
 app.use((err, req, res, next) => {
+  // A request body that can't be read is the sender's mistake, not a server fault
+  if (err.type === 'entity.parse.failed') return res.status(400).json({ success: false, error: 'The request could not be read.' })
+  if (err.type === 'entity.too.large') return res.status(413).json({ success: false, error: 'That upload is too large.' })
   console.error('Unhandled server error:', err)
   res.status(500).json({
     success: false,

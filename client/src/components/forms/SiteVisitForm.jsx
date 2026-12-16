@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from 'react'
 import { CheckCircle2, AlertCircle, ArrowRight } from 'lucide-react'
 import { business } from '../../data/site'
+import { isEmail, isName, isPhone, phoneInput, sendEnquiry } from '../../lib/validate'
 
 const initialForm = {
   firstName: '',
@@ -20,6 +21,7 @@ export default function SiteVisitForm({ prefillProject = '', onSuccess, classNam
   })
   const [errors, setErrors] = useState({})
   const [submitting, setSubmitting] = useState(false)
+  const [sendError, setSendError] = useState('')
   const [submitted, setSubmitted] = useState(false)
   const [availableProjects, setAvailableProjects] = useState([
     { name: 'Somamangalam', location: 'Chennai, Tamil Nadu' },
@@ -50,14 +52,13 @@ export default function SiteVisitForm({ prefillProject = '', onSuccess, classNam
 
   const validate = () => {
     const errs = {}
-    if (!form.firstName.trim() || form.firstName.trim().length < 2) {
+    if (!isName(form.firstName)) {
       errs.firstName = 'Please enter your first name.'
     }
-    const cleanPhone = form.phone.replace(/[\s+-]/g, '')
-    if (!cleanPhone || cleanPhone.length < 10) {
+    if (!isPhone(form.phone)) {
       errs.phone = 'Please enter a valid 10-digit phone number.'
     }
-    if (form.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim())) {
+    if (form.email.trim() && !isEmail(form.email)) {
       errs.email = 'Please enter a valid email address.'
     }
     setErrors(errs)
@@ -65,7 +66,9 @@ export default function SiteVisitForm({ prefillProject = '', onSuccess, classNam
   }
 
   const handleChange = (field) => (e) => {
-    setForm((prev) => ({ ...prev, [field]: e.target.value }))
+    const value = field === 'phone' ? phoneInput(e.target.value) : e.target.value
+    setForm((prev) => ({ ...prev, [field]: value }))
+    setSendError('')
     if (errors[field]) {
       setErrors((prev) => ({ ...prev, [field]: null }))
     }
@@ -95,16 +98,11 @@ export default function SiteVisitForm({ prefillProject = '', onSuccess, classNam
       timestamp: new Date().toISOString(),
     }
 
-    try {
-      await fetch('/api/enquiry', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      }).catch((err) => {
-        console.warn('Enquiry POST failed:', err)
-      })
-    } catch (err) {
-      console.warn('Enquiry error:', err)
+    const refused = await sendEnquiry(payload)
+    if (refused) {
+      setSendError(refused)
+      setSubmitting(false)
+      return
     }
 
     // Connect via WhatsApp to ensure immediate advisor notification
@@ -206,6 +204,7 @@ export default function SiteVisitForm({ prefillProject = '', onSuccess, classNam
             <input
               id="site-visit-phone"
               type="tel"
+              inputMode="numeric"
               required
               value={form.phone}
               onChange={handleChange('phone')}
@@ -263,6 +262,11 @@ export default function SiteVisitForm({ prefillProject = '', onSuccess, classNam
           </div>
         </div>
 
+        {sendError && (
+          <p role="alert" style={{ color: '#d9534f', fontSize: '13px', margin: '12px 0 0', textAlign: 'center' }}>
+            {sendError}
+          </p>
+        )}
         {/* Row 4: Full-Width Dark Submit Button */}
         <div className="ch-site-visit-form__submit-wrap">
           <button

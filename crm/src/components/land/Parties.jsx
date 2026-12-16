@@ -1,3 +1,4 @@
+import { emailProblem, phoneInput, phoneProblem } from '../../lib/validate'
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronDown, Check, Plus, Pencil, Trash2, Search, Loader2, UserRound, X, Phone } from 'lucide-react'
 import { btnGhost, btnPrimary } from '../common/PageKit'
@@ -38,6 +39,9 @@ export function PartyFormModal({ open, type, kind, party, onClose, onSaved }) {
     setError(null)
     const noun = isBroker ? 'broker' : (kind || f.kind).toLowerCase()
     if (!f.name.trim()) return setError(`Enter the ${noun}'s name.`)
+    const changed = (k) => f[k] !== (party?.[k] ?? '')
+    const bad = (changed('phone') && phoneProblem(f.phone)) || (changed('altPhone') && phoneProblem(f.altPhone)) || (changed('email') && emailProblem(f.email))
+    if (bad) return setError(bad)
     setSaving(true)
     try {
       const body = {
@@ -91,10 +95,10 @@ export function PartyFormModal({ open, type, kind, party, onClose, onSaved }) {
             </Field>
           )}
           <Field label="Phone" htmlFor="pf-phone">
-            <TextInput id="pf-phone" value={f.phone} onChange={set('phone')} inputMode="tel" placeholder="98765 43210" />
+            <TextInput id="pf-phone" value={f.phone} onChange={(v) => set('phone')(phoneInput(v))} inputMode="numeric" placeholder="98765 43210" />
           </Field>
           <Field label="Alternate phone" htmlFor="pf-alt">
-            <TextInput id="pf-alt" value={f.altPhone} onChange={set('altPhone')} inputMode="tel" />
+            <TextInput id="pf-alt" value={f.altPhone} onChange={(v) => set('altPhone')(phoneInput(v))} inputMode="numeric" />
           </Field>
           <Field label="Email" htmlFor="pf-email" className="sm:col-span-2">
             <TextInput id="pf-email" type="email" value={f.email} onChange={set('email')} />

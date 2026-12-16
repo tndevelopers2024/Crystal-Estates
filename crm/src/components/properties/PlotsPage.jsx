@@ -1,3 +1,4 @@
+import { amountInput, emailProblem, nameProblem, phoneInput, phoneProblem } from '../../lib/validate'
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import {
@@ -635,6 +636,8 @@ function PlotPanel({ property, plot, isNew, phaseName, existingPlots, onSavePlot
   const handleBookingSubmit = async (e) => {
     e.preventDefault()
     if (!String(booking.buyerName || '').trim()) return setError("Enter the buyer's name.")
+    const bad = nameProblem(booking.buyerName, "buyer's name") || phoneProblem(booking.phone) || emailProblem(booking.email)
+    if (bad) return setError(bad)
     setError(null)
     setSaving(true)
     try {
@@ -1151,7 +1154,7 @@ function PlotPanel({ property, plot, isNew, phaseName, existingPlots, onSavePlot
                 <label htmlFor="pb-phone" className={labelCls}>Phone</label>
                 <div className="relative">
                   <Phone className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input id="pb-phone" type="tel" className={`${inputCls} pl-9`} value={booking.phone || ''} onChange={setB('phone')} />
+                  <input id="pb-phone" type="tel" inputMode="numeric" className={`${inputCls} pl-9`} value={booking.phone || ''} onChange={(e) => setB('phone')({ target: { value: phoneInput(e.target.value) } })} />
                 </div>
               </div>
               <div>
@@ -1190,7 +1193,7 @@ function PlotPanel({ property, plot, isNew, phaseName, existingPlots, onSavePlot
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label htmlFor="pb-adv" className={labelCls}>Advance amount (₹)</label>
-                  <input id="pb-adv" inputMode="decimal" className={inputCls} value={advance.amount} onChange={(e) => setAdvance((a) => ({ ...a, amount: e.target.value }))} placeholder="e.g. 50000" />
+                  <input id="pb-adv" inputMode="decimal" className={inputCls} value={advance.amount} onChange={(e) => setAdvance((a) => ({ ...a, amount: amountInput(e.target.value) }))} placeholder="e.g. 50000" />
                 </div>
                 <div>
                   <label htmlFor="pb-adv-mode" className={labelCls}>Payment method</label>
@@ -1280,7 +1283,7 @@ function PlotPanel({ property, plot, isNew, phaseName, existingPlots, onSavePlot
                 </div>
                 <div>
                   <label htmlFor="pm-amt" className={labelCls}>Amount *</label>
-                  <input id="pm-amt" className={inputCls} value={payment.amount} onChange={setP('amount')} required placeholder="e.g. 500000" inputMode="decimal" />
+                  <input id="pm-amt" className={inputCls} value={payment.amount} onChange={(e) => setP('amount')({ target: { value: amountInput(e.target.value) } })} required placeholder="e.g. 500000" inputMode="decimal" />
                 </div>
                 <div>
                   <label htmlFor="pm-mode" className={labelCls}>Mode</label>

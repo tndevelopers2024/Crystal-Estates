@@ -1,3 +1,4 @@
+import { emailProblem, nameProblem, phoneInput, phoneProblem } from '../../lib/validate'
 import React, { useState } from 'react'
 import { X, ChevronDown, UserX, UserCheck, Loader2 } from 'lucide-react'
 import { PartySelect } from '../land/Parties'
@@ -52,6 +53,8 @@ export default function AddLeadModal({ initialStage = 'new', properties = [], me
   const handleSubmit = async (e) => {
     e.preventDefault()
     if (!fullName.trim() || !mobile.trim()) return setError('Please enter the full name and a mobile number.')
+    const bad = nameProblem(fullName, 'full name') || phoneProblem(mobile) || emailProblem(email)
+    if (bad) return setError(bad)
     if (viaBroker && !brokerId) return setError('Choose the broker, or switch to "Direct enquiry".')
 
     try {
@@ -126,7 +129,7 @@ export default function AddLeadModal({ initialStage = 'new', properties = [], me
               </div>
               <div>
                 <label htmlFor="al-mobile" className={labelCls}>Mobile number <span className="text-red-500">*</span></label>
-                <input id="al-mobile" type="tel" inputMode="tel" required value={mobile} onChange={(e) => setMobile(e.target.value)} placeholder="+91 98400 12345" className={inputCls} />
+                <input id="al-mobile" type="tel" inputMode="numeric" required value={mobile} onChange={(e) => setMobile(phoneInput(e.target.value))} placeholder="98400 12345" className={inputCls} />
               </div>
             </div>
 

@@ -7,6 +7,7 @@ import { useGSAP } from '@gsap/react'
 import { gsap, isReducedMotion } from '../../lib/gsap'
 import { Section, SectionHeading, LeafDecor } from '../ui'
 import { formatPrice } from '../ui/format'
+import { contactProblem, phoneInput, sendEnquiry } from '../../lib/validate'
 
 const categories = ['All', 'Farm Lands', 'Residential Plots']
 
@@ -106,6 +107,7 @@ export default function Plots({ filters = {}, onEnquire, onReset }) {
   const [activeTab, setActiveTab] = useState('All')
   const [downloadModal, setDownloadModal] = useState(false)
   const [brochureLead, setBrochureLead] = useState({ name: '', phone: '' })
+  const [brochureError, setBrochureError] = useState('')
   const [brochureDownloaded, setBrochureDownloaded] = useState(false)
 
   // Fetch plot details dynamically from MongoDB
@@ -222,13 +224,12 @@ export default function Plots({ filters = {}, onEnquire, onReset }) {
         notes: `Downloaded digital brochure for ${flagshipProject?.name || 'Flagship Project'}`,
       }
 
-      await fetch('/api/enquiry', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      }).catch((err) => {
-        console.warn('Brochure enquiry POST failed:', err)
-      })
+      const refused = contactProblem(payload) || (await sendEnquiry(payload))
+      setBrochureError(refused)
+      if (refused) {
+        setBrochureDownloaded(false)
+        return
+      }
     } catch (err) {
       console.warn('Brochure enquiry error:', err)
     }
@@ -413,11 +414,16 @@ export default function Plots({ filters = {}, onEnquire, onReset }) {
                     required
                     type="tel"
                     placeholder="e.g. 98400 12345"
-                    pattern="[0-9+\s]{10,15}"
+                    inputMode="numeric"
                     value={brochureLead.phone}
-                    onChange={(e) => setBrochureLead({ ...brochureLead, phone: e.target.value })}
+                    onChange={(e) => setBrochureLead({ ...brochureLead, phone: phoneInput(e.target.value) })}
                   />
                 </div>
+                {brochureError && (
+                  <p role="alert" style={{ color: '#d9534f', fontSize: '13px' }}>
+                    {brochureError}
+                  </p>
+                )}
                 <div className="brochure-modal__actions">
                   <button type="submit" className="btn btn--gold btn--block">
                     <Download size={15} /> Download PDF Now

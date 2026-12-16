@@ -1,3 +1,4 @@
+import { amountInput } from '../../lib/validate'
 import React, { useMemo, useState } from 'react'
 import { X, ChevronDown, Check, Mail } from 'lucide-react'
 import WhatsAppIcon from '../common/WhatsAppIcon'
@@ -387,7 +388,7 @@ function RecordPaymentForm({ lead, properties = [], onClose, onSavePayment }) {
                 inputMode="decimal"
                 autoComplete="off"
                 value={amount}
-                onChange={(e) => setAmount(e.target.value)}
+                onChange={(e) => setAmount(amountInput(e.target.value))}
                 placeholder="e.g. 25500 or 2 L"
                 className={`${inputCls} font-bold text-slate-900`}
               />

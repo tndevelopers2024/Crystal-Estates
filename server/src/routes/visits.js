@@ -1,3 +1,4 @@
+import { cleanPhone, emailProblem, nameProblem, phoneProblem, textOf } from '../lib/validate.js'
 import { Router } from 'express'
 import { getDb } from '../config/db.js'
 import { actorFromRequest } from '../lib/auth.js'
@@ -218,9 +219,19 @@ router.post('/', async (req, res) => {
       targetLead = await db.collection('leads').findOne({ id: leadId }, { projection: { _id: 0 } })
     }
 
-    const clientPhone = (req.body.phone || req.body.leadPhone || '').trim()
-    const clientName = (req.body.name || req.body.leadName || req.body.fullName || '').trim()
-    const clientEmail = (req.body.email || req.body.leadEmail || '').trim()
+    const rawPhone = textOf(req.body.phone || req.body.leadPhone)
+    const clientName = textOf(req.body.name || req.body.leadName || req.body.fullName)
+    const clientEmail = textOf(req.body.email || req.body.leadEmail)
+    // Details of a new person are checked; an existing lead keeps what is on record
+    const bad = targetLead
+      ? null
+      : (clientName && nameProblem(clientName, 'customer name')) || phoneProblem(rawPhone) || emailProblem(clientEmail)
+    if (bad) return res.status(400).json({ success: false, error: bad })
+    const clientPhone = cleanPhone(rawPhone)
+    const askedDate = textOf(date || preferredDay || datePreference)
+    if (askedDate && !/\d|today|tomorrow|week|day/i.test(askedDate)) {
+      return res.status(400).json({ success: false, error: 'Choose a valid visit date.' })
+    }
     const propName = (property || project || interest || targetLead?.property || 'Crystal Estates').trim()
     const rawDate = date || preferredDay || datePreference || 'This Saturday'
     const customerNotes = (notes || message || '').trim()
@@ -228,7 +239,7 @@ router.post('/', async (req, res) => {
     if (!targetLead) {
       // Look up existing lead by phone if available
       if (clientPhone) {
-        targetLead = await db.collection('leads').findOne({ phone: clientPhone }, { projection: { _id: 0 } })
+        targetLead = await db.collection('leads').findOne({ phone: { $in: [clientPhone, rawPhone] } }, { projection: { _id: 0 } })
       }
 
       if (!targetLead) {

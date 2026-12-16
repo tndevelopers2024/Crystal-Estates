@@ -262,6 +262,7 @@ router.post('/forgot-password', rateLimit({ key: 'forgot', max: 10 }), async (re
     if (!email) {
       return res.status(400).json({ success: false, error: 'Email address is required' })
     }
+    if (!EMAIL_RE.test(String(email).trim())) return res.status(400).json({ success: false, error: 'Enter a valid email address' })
     const db = await getDb()
     const result = await requestPasswordReset(db.collection('users'), email, sendResetCode)
     return res.json({ success: true, message: result.message })

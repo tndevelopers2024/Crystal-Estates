@@ -4,6 +4,7 @@ import React, { useState, useEffect, useMemo } from 'react'
 import { usePathname } from 'next/navigation'
 import { business } from '../../data/site'
 import './SiteVisitPopup.css'
+import { isName, phoneInput } from '../../lib/validate'
 
 const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
@@ -161,7 +162,7 @@ export default function SiteVisitPopup() {
     let hasErr = false
     const newErrors = { name: false, phone: false }
 
-    if (trimmedName.length < 2) {
+    if (!isName(trimmedName)) {
       newErrors.name = true
       hasErr = true
     }
@@ -319,11 +320,10 @@ export default function SiteVisitPopup() {
                   id="pvPhone"
                   type="tel"
                   inputMode="numeric"
-                  maxLength={10}
                   placeholder="98765 43210"
                   value={phone}
                   onChange={(e) => {
-                    const val = e.target.value.replace(/\D/g, '').slice(0, 10)
+                    const val = phoneInput(e.target.value)
                     setPhone(val)
                     if (errors.phone) setErrors((prev) => ({ ...prev, phone: false }))
                   }}

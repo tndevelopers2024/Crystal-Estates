@@ -1,3 +1,4 @@
+import { cleanPhone, emailProblem, phoneProblem } from '../lib/validate.js'
 import { Router } from 'express'
 import { getDb } from '../config/db.js'
 import { allows } from '../lib/roles.js'
@@ -63,8 +64,6 @@ function dateOrEmpty(v, label) {
   if (!s) return { value: '' }
   return isDate(s) ? { value: s } : { error: `${label} must be a valid date.` }
 }
-const phoneProblem = (p) => (p && !/^\+?[0-9][0-9\s-]{6,17}$/.test(p) ? 'Enter a valid phone number.' : null)
-const emailProblem = (e) => (e && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e) ? 'Enter a valid email address.' : null)
 const sameText = (a, b) => norm(a).toLowerCase() === norm(b).toLowerCase()
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 const exactName = (s) => new RegExp('^' + escapeRe(s) + '$', 'i')
@@ -715,8 +714,10 @@ async function buildPlot(db, existing, b) {
   if (isNew || had('customer')) {
     const c = b.customer || {}
     const cust = { name: text(c.name, 120), phone: text(c.phone, 20), email: text(c.email, 160), address: text(c.address, 300), notes: text(c.notes, 500) }
-    const bad = phoneProblem(cust.phone) || emailProblem(cust.email)
+    const changed = (k) => cust[k] !== (existing.customer?.[k] ?? '')
+    const bad = (changed('phone') && phoneProblem(cust.phone)) || (changed('email') && emailProblem(cust.email))
     if (bad) return { error: bad }
+    if (changed('phone')) cust.phone = cleanPhone(cust.phone)
     p.customer = Object.values(cust).some(Boolean) ? cust : null
     if (p.customer && !p.customer.name) return { error: "Enter the customer's name." }
     // One id per customer on a plot: payments and notes are tied to it, so a replaced customer can never inherit them

@@ -1,5 +1,6 @@
 import { Router } from 'express'
 import { getDb } from '../config/db.js'
+import { cleanPhone, emailProblem, nameProblem, phoneProblem, textOf } from '../lib/validate.js'
 import { actorFromRequest } from '../lib/auth.js'
 import {
   CONTACTED_STAGES,
@@ -20,6 +21,7 @@ import { overpayProblem } from '../lib/plotMoney.js'
 import { resolvePlotLink, plotFieldsOf, mirrorPaymentToPlot, logPlotPaymentChange, countsAsReceived } from '../lib/paymentLinks.js'
 
 const router = Router()
+const LEAD_STAGES = ['new', 'contacted', 'followup', 'sitevisit', 'sitevisitdone', 'negotiation', 'won', 'lost']
 
 /** Payment states: only "Received" money counts towards the balance. */
 export const PAYMENT_STATUSES = ['Received', 'Pending clearance', 'Failed']
@@ -430,9 +432,11 @@ router.post('/', async (req, res) => {
       activity,
     } = req.body
 
-    if (!name || !name.trim()) {
+    if (!textOf(name)) {
       return res.status(400).json({ success: false, error: 'Lead full name is required' })
     }
+    const bad = nameProblem(name, 'lead name') || phoneProblem(phone) || emailProblem(email) || (Number(budget) < 0 ? 'Budget cannot be negative.' : null)
+    if (bad) return res.status(400).json({ success: false, error: bad })
 
     const db = await getDb()
     const id = `lead-${Date.now()}`
@@ -506,8 +510,8 @@ router.post('/', async (req, res) => {
     const newLead = {
       id,
       name: name.trim(),
-      phone: (phone || '').trim(),
-      email: (email || '').trim(),
+      phone: cleanPhone(phone),
+      email: textOf(email),
       property: leadProperty,
       propertyId: plotLink?.propertyId || propertyId || null,
       ...(plotLink ? { plotUid: plotLink.plotUid, plotNo: plotLink.plotNo, phase: plotLink.phase } : {}),
@@ -1064,6 +1068,17 @@ router.patch('/:id', async (req, res) => {
     delete updates.referral
 
     const activitiesToPush = []
+
+    // Only values that are being changed are checked, so older records stay editable
+    const changed = (k) => updates[k] !== undefined && updates[k] !== existing[k]
+    const bad =
+      (changed('name') && nameProblem(updates.name, 'lead name')) ||
+      (changed('phone') && phoneProblem(updates.phone)) ||
+      (changed('email') && emailProblem(updates.email)) ||
+      (changed('budget') && updates.budget !== '' && !(Number(updates.budget) >= 0) && 'Budget must be a positive number.') ||
+      (changed('stage') && !LEAD_STAGES.includes(String(updates.stage).toLowerCase().replace(/\s+/g, '')) && 'Unknown pipeline stage.')
+    if (bad) return res.status(400).json({ success: false, error: bad })
+    if (changed('phone')) updates.phone = cleanPhone(updates.phone)
 
     // Agreed price: what the customer will pay, used for the pending balance and the commission
     if (updates.dealValue !== undefined) {

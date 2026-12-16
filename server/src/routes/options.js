@@ -45,10 +45,33 @@ export const DEFAULT_OPTIONS = {
 const LIST_NAME = /^[a-zA-Z][a-zA-Z0-9_-]{1,40}$/
 const clean = (v) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, 80)
 
+// Lead sources always show every existing one: built in, added by the team, or already on a lead.
+// Only the ones someone removed are left out.
+const lower = (v) => String(v).toLowerCase()
+
 async function readList(db, list) {
   const doc = await db.collection(COLLECTION).findOne({ list })
-  if (doc && Array.isArray(doc.values)) return doc.values
-  return DEFAULT_OPTIONS[list] ? [...DEFAULT_OPTIONS[list]] : []
+  const saved = doc && Array.isArray(doc.values) ? doc.values : null
+  if (list !== 'leadSource') return saved || [...(DEFAULT_OPTIONS[list] || [])]
+
+  // The website's per-form sources ("Website - ...") are all covered by "Website"
+  const used = (await db.collection('leads').distinct('source')).map(clean).filter((v) => v && !/^website - /i.test(v))
+  const hidden = new Set((doc?.removed || []).map(lower))
+  const seen = new Map()
+  for (const v of [...DEFAULT_OPTIONS.leadSource, ...(saved || []), ...used]) {
+    if (!hidden.has(lower(v)) && !seen.has(lower(v))) seen.set(lower(v), v)
+  }
+  return [...seen.values()]
+}
+
+/** Remember what was removed, so a built-in or in-use lead source stays removed. */
+async function setRemoved(db, list, { hide, show }) {
+  if (list !== 'leadSource') return
+  const doc = await db.collection(COLLECTION).findOne({ list })
+  const removed = new Set((doc?.removed || []).map(lower))
+  if (show) removed.delete(lower(show))
+  if (hide) removed.add(lower(hide))
+  await db.collection(COLLECTION).updateOne({ list }, { $set: { removed: [...removed] } })
 }
 
 async function writeList(db, list, values) {
@@ -86,6 +109,7 @@ router.post('/:list', async (req, res) => {
     if (values.length >= 100) return res.status(400).json({ success: false, error: 'Too many options in this list' })
     const next = [...values, value]
     await writeList(db, list, next)
+    await setRemoved(db, list, { show: value })
     return res.status(201).json({ success: true, values: next, value })
   } catch (err) {
     return res.status(500).json({ success: false, error: err.message })
@@ -104,6 +128,7 @@ router.delete('/:list', async (req, res) => {
     if (next.length === values.length) return res.status(404).json({ success: false, error: 'Option not found', values })
     if (next.length === 0) return res.status(400).json({ success: false, error: 'Keep at least one option', values })
     await writeList(db, list, next)
+    await setRemoved(db, list, { hide: value })
     return res.json({ success: true, values: next })
   } catch (err) {
     return res.status(500).json({ success: false, error: err.message })
@@ -126,6 +151,7 @@ router.patch('/:list', async (req, res) => {
     const next = [...values]
     next[i] = to
     await writeList(db, list, next)
+    if (lower(from) !== lower(to)) await setRemoved(db, list, { hide: from, show: to })
     return res.json({ success: true, values: next, value: to })
   } catch (err) {
     return res.status(500).json({ success: false, error: err.message })

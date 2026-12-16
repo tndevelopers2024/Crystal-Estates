@@ -20,6 +20,7 @@ import { parseLayoutSvg, plotKey } from '../../layout3d/parseLayoutSvg'
 import { buildPhases } from '../../layout3d/phases'
 import Hero3DScene from './Hero3DScene'
 import './hero3d.css'
+import { contactProblem, phoneInput, sendEnquiry } from '../../../lib/validate'
 
 const SCENE_CONFIGS = [
   { id: 'sky', label: '01 Sky', start: 0.0, end: 0.20 },
@@ -67,6 +68,7 @@ export default function Hero3DExperience({ initialProject }) {
     message: '',
   })
   const [submitting, setSubmitting] = useState(false)
+  const [sendError, setSendError] = useState('')
   const [submitted, setSubmitted] = useState(false)
   const [bookingRef, setBookingRef] = useState('')
 
@@ -222,13 +224,17 @@ export default function Hero3DExperience({ initialProject }) {
   // 4. FORM HANDLERS & CRM INTEGRATION
   // ─────────────────────────────────────────────────────────────
   const handleInputChange = (field) => (e) => {
-    const val = e.target.type === 'checkbox' ? e.target.checked : e.target.value
+    const raw = e.target.type === 'checkbox' ? e.target.checked : e.target.value
+    const val = field === 'phone' ? phoneInput(raw) : raw
     setFormData((prev) => ({ ...prev, [field]: val }))
+    setSendError('')
   }
 
   const handleSubmit = async (e) => {
     e.preventDefault()
-    if (!formData.name.trim() || !formData.phone.trim()) return
+    const problem = contactProblem(formData)
+    setSendError(problem)
+    if (problem) return
 
     setSubmitting(true)
     const refCode = `CE-${Math.floor(100000 + Math.random() * 900000)}`
@@ -248,14 +254,11 @@ export default function Hero3DExperience({ initialProject }) {
       timestamp: new Date().toISOString(),
     }
 
-    try {
-      await fetch('/api/enquiry', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      }).catch(() => { })
-    } catch {
-      /* ignore network drop */
+    const refused = await sendEnquiry(payload)
+    if (refused) {
+      setSendError(refused)
+      setSubmitting(false)
+      return
     }
 
     setBookingRef(refCode)
@@ -496,6 +499,11 @@ export default function Hero3DExperience({ initialProject }) {
 
               {!submitted ? (
                 <form onSubmit={handleSubmit} className="h3d-form">
+                  {sendError && (
+                    <p role="alert" style={{ color: '#d9534f', fontSize: '13px', margin: 0 }}>
+                      {sendError}
+                    </p>
+                  )}
                   <div className="h3d-form-row">
                     <div className="h3d-input-group">
                       <label htmlFor="h3d-name">Your Full Name *</label>
@@ -514,6 +522,7 @@ export default function Hero3DExperience({ initialProject }) {
                       <input
                         id="h3d-phone"
                         type="tel"
+                        inputMode="numeric"
                         required
                         className="h3d-input"
                         placeholder="+91 98400 12345"

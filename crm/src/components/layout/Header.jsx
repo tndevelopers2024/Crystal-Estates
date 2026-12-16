@@ -102,7 +102,7 @@ export default function Header({
           <button
             type="button"
             onClick={onNewFollowUp}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#0F3D2E] hover:bg-[#16533D] text-white font-bold text-xs shadow-sm transition active:scale-[0.98]"
+            className="hidden md:inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#0F3D2E] hover:bg-[#16533D] text-white font-bold text-xs shadow-sm transition active:scale-[0.98]"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>New follow-up</span>

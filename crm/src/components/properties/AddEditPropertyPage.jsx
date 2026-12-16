@@ -105,7 +105,7 @@ export default function AddEditPropertyPage({ initialData, onSave, onCancel }) {
     village: initialData?.village || '',
     location: initialData?.location || '',
     totalLandArea: initialData?.totalLandArea
-      ? String(initialData.totalLandArea).replace(/[^0-9.]/g, '')
+      ? String(initialData.totalLandArea).replace(/,/g, '').match(/\d+(\.\d+)?/)?.[0] || ''
       : initialData?.area
       ? String(initialData.area).replace(/[^0-9.]/g, '')
       : '',
@@ -745,6 +745,7 @@ export default function AddEditPropertyPage({ initialData, onSave, onCancel }) {
                 <input
                   type="text"
                   name="projectId"
+                  aria-label="Project ID"
                   value={formData.projectId}
                   onChange={handleChange}
                   className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-bold text-slate-800"
@@ -941,6 +942,8 @@ export default function AddEditPropertyPage({ initialData, onSave, onCancel }) {
                   <div className="flex gap-2">
                     <input
                       type="number"
+                      min="0"
+                      step="any"
                       name="totalLandArea"
                       value={formData.totalLandArea}
                       onChange={handleChange}
@@ -1013,6 +1016,7 @@ export default function AddEditPropertyPage({ initialData, onSave, onCancel }) {
                   </label>
                   <input
                     type="number"
+                    min="0"
                     name="price"
                     value={formData.price}
                     onChange={handleChange}

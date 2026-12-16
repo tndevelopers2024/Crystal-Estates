@@ -1,3 +1,4 @@
+import { amountInput } from '../../lib/validate'
 import React, { useState, useEffect, useMemo, useCallback } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
@@ -207,7 +208,7 @@ function RecordPaymentForm({ leads, properties, onSaved, onCancel, actor }) {
               </label>
               <div className="relative">
                 <IndianRupee className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input id="rp-amount" inputMode="decimal" className={`${inputCls} pl-9`} value={form.amount} onChange={set('amount')} placeholder="500000" required />
+                <input id="rp-amount" inputMode="decimal" className={`${inputCls} pl-9`} value={form.amount} onChange={(e) => set('amount')({ target: { value: amountInput(e.target.value) } })} placeholder="500000" required />
               </div>
               {parseRupees(form.amount) > 0 && <p className="mt-1 text-[11px] text-slate-500">{formatRupees(parseRupees(form.amount))}</p>}
             </div>

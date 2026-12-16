@@ -233,7 +233,7 @@ export default function CustomersPage({ onShowToast, properties = [] }) {
         })}
       </div>
 
-      <div className="bg-white border border-slate-200/80 rounded-2xl overflow-hidden">
+      <div className="bg-white border border-slate-200/80 rounded-2xl overflow-x-auto">
         <div className="p-3 sm:p-4 border-b border-slate-100 flex flex-col sm:flex-row gap-3 sm:items-center justify-between">
           <div className="relative flex-1 max-w-md">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />

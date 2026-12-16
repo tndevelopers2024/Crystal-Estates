@@ -1,3 +1,4 @@
+import { cleanPhone, emailProblem, nameProblem, phoneProblem } from '../lib/validate.js'
 import { Router } from 'express'
 import { getDb } from '../config/db.js'
 import { requireUser } from '../lib/auth.js'
@@ -125,20 +126,22 @@ const EDITABLE = ['name', 'phone', 'email', 'address', 'city', 'notes', 'status'
 const FIELD_LABELS = { name: 'Name', phone: 'Phone', email: 'Email', address: 'Address', city: 'City', notes: 'Notes', status: 'Status', tags: 'Tags' }
 
 /** Validate and normalise editable profile fields from a request body. */
-function readProfile(body, { partial = false } = {}) {
+function readProfile(body, { partial = false, existing = null } = {}) {
+  const same = (k) => existing && String(body[k] ?? '').trim() === String(existing[k] ?? '')
   const out = {}
   const errors = []
   if (!partial || body.name !== undefined) {
     out.name = clean(body.name, 120)
     if (!out.name) errors.push('Name is required.')
+    else if (nameProblem(out.name, 'customer name')) errors.push(nameProblem(out.name, 'customer name'))
   }
   if (!partial || body.phone !== undefined) {
-    out.phone = clean(body.phone, 40)
-    if (out.phone && !phoneKey(out.phone)) errors.push('Enter a valid phone number.')
+    if (!same('phone') && phoneProblem(body.phone)) errors.push(phoneProblem(body.phone))
+    out.phone = same('phone') ? existing.phone || '' : cleanPhone(body.phone)
   }
   if (!partial || body.email !== undefined) {
     out.email = clean(body.email, 160)
-    if (out.email && !emailKey(out.email)) errors.push('Enter a valid email address.')
+    if (!same('email') && emailProblem(body.email)) errors.push(emailProblem(body.email))
   }
   if (!partial || body.address !== undefined) out.address = clean(body.address, 400)
   if (!partial || body.city !== undefined) out.city = clean(body.city, 80)
@@ -467,7 +470,7 @@ router.patch('/:id', async (req, res) => {
     if (!existing) return res.status(404).json({ success: false, error: 'Customer not found' })
 
     const body = req.body || {}
-    const { profile, errors } = readProfile(body, { partial: true })
+    const { profile, errors } = readProfile(body, { partial: true, existing })
     const hasDealValue = body.dealValue !== undefined
     const dv = hasDealValue ? parseDealValue(body.dealValue) : { value: undefined }
     if (dv.error) errors.push(dv.error)

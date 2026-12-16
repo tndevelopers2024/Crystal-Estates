@@ -1,3 +1,4 @@
+import { cleanPhone, emailProblem, phoneProblem } from './validate.js'
 import { C, COMMISSION_TYPES, norm, text, num, round2, newId, commissionAmount } from './land.js'
 import { logCustomerActivity, logForLead } from './customers.js'
 
@@ -23,8 +24,6 @@ const VENDOR_KINDS = ['Landowner', 'Vendor']
 
 /* ───────────── Validation ───────────── */
 
-const phoneProblem = (p) => (p && !/^\+?[0-9][0-9\s-]{6,17}$/.test(p) ? 'Enter a valid phone number.' : null)
-const emailProblem = (e) => (e && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e) ? 'Enter a valid email address.' : null)
 
 function money(v, label, max = 1e11) {
   const n = num(v)
@@ -40,8 +39,11 @@ export function readParty(b, type, existing = null) {
   if (!name) return { error: type === 'broker' ? 'Broker name is required.' : 'Name is required.' }
   v.name = name
   for (const [k, max] of [['phone', 20], ['altPhone', 20], ['email', 160], ['address', 300], ['notes', 1000]]) v[k] = text(b[k] !== undefined ? b[k] : existing?.[k], max)
-  const bad = phoneProblem(v.phone) || phoneProblem(v.altPhone) || emailProblem(v.email)
+  // Only values being changed are checked, so older records stay editable
+  const changed = (k) => v[k] !== (existing?.[k] ?? '')
+  const bad = (changed('phone') && phoneProblem(v.phone)) || (changed('altPhone') && phoneProblem(v.altPhone)) || (changed('email') && emailProblem(v.email))
   if (bad) return { error: bad }
+  for (const k of ['phone', 'altPhone']) if (changed(k)) v[k] = cleanPhone(v[k])
   v.active = b.active !== undefined ? Boolean(b.active) : existing ? existing.active !== false : true
   if (type === 'vendor') {
     const kind = text(b.kind !== undefined ? b.kind : existing?.kind, 20) || 'Landowner'

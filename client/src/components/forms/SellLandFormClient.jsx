@@ -4,6 +4,7 @@ import React, { useState } from 'react'
 import { CheckCircle2 } from 'lucide-react'
 import { WhatsAppIcon, Field, Button } from '../ui'
 import { business } from '../../data/site'
+import { contactProblem, phoneInput, sendEnquiry } from '../../lib/validate'
 
 export default function SellLandFormClient() {
   const [form, setForm] = useState({
@@ -24,6 +25,7 @@ export default function SellLandFormClient() {
     notes: '',
   })
   const [submitting, setSubmitting] = useState(false)
+  const [sendError, setSendError] = useState('')
   const [submitted, setSubmitted] = useState(false)
 
   const handleDocToggle = (key) => {
@@ -35,6 +37,9 @@ export default function SellLandFormClient() {
 
   const handleSubmit = async (e) => {
     e.preventDefault()
+    const problem = contactProblem({ name: form.ownerName, phone: form.phone, email: form.email })
+    setSendError(problem)
+    if (problem) return
     setSubmitting(true)
 
     const docList = Object.entries(form.documents)
@@ -65,13 +70,12 @@ export default function SellLandFormClient() {
         ].filter(Boolean).join(' | '),
       }
 
-      await fetch('/api/enquiry', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      }).catch((err) => {
-        console.warn('Sell Land enquiry POST failed:', err)
-      })
+      const refused = await sendEnquiry(payload)
+      if (refused) {
+        setSendError(refused)
+        setSubmitting(false)
+        return
+      }
     } catch (err) {
       console.warn('Sell Land enquiry error:', err)
     }
@@ -129,8 +133,9 @@ export default function SellLandFormClient() {
             <input
               required
               type="tel"
+              inputMode="numeric"
               value={form.phone}
-              onChange={(e) => setForm({ ...form, phone: e.target.value })}
+              onChange={(e) => setForm({ ...form, phone: phoneInput(e.target.value) })}
               placeholder="e.g. 98400 12345"
             />
           </Field>
@@ -274,6 +279,12 @@ export default function SellLandFormClient() {
             </span>
           </div>
         ) : (
+          <>
+          {sendError && (
+            <p role="alert" style={{ color: '#d9534f', fontSize: '13px', margin: '12px 0 0', textAlign: 'center' }}>
+              {sendError}
+            </p>
+          )}
           <Button
             type="submit"
             variant="primary"
@@ -284,6 +295,7 @@ export default function SellLandFormClient() {
             <WhatsAppIcon size={18} />
             <span>{submitting ? 'Submitting...' : 'Submit Land Details for Fast-Track Valuation'}</span>
           </Button>
+          </>
         )}
       </form>
     </div>

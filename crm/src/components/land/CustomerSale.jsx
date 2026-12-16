@@ -1,3 +1,4 @@
+import { phoneInput } from '../../lib/validate'
 import React from 'react'
 import { Field, TextInput, NumberInput, SelectInput, SectionTitle, inr } from './LandKit'
 import { BrokerSelect } from './Parties'
@@ -63,7 +64,7 @@ export function CustomerSaleFields({ f, set, setF }) {
             <TextInput id="pd-cname" value={f.cName} onChange={set('cName')} maxLength={120} />
           </Field>
           <Field label="Phone" htmlFor="pd-cphone">
-            <TextInput id="pd-cphone" value={f.cPhone} onChange={set('cPhone')} inputMode="tel" />
+            <TextInput id="pd-cphone" value={f.cPhone} onChange={(v) => set('cPhone')(phoneInput(v))} inputMode="numeric" />
           </Field>
           <Field label="Email" htmlFor="pd-cmail">
             <TextInput id="pd-cmail" type="email" value={f.cEmail} onChange={set('cEmail')} />

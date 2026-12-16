@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react'
 import { CheckCircle2, AlertCircle } from 'lucide-react'
 import { Field, Button, WhatsAppIcon } from '../ui'
 import { business } from '../../data/site'
+import { isEmail, isName, isPhone, phoneInput, sendEnquiry } from '../../lib/validate'
 
 const initialForm = {
   name: '',
@@ -30,6 +31,7 @@ export default function EnquiryForm({
   const [errors, setErrors] = useState({})
   const [sent, setSent] = useState(false)
   const [submitting, setSubmitting] = useState(false)
+  const [sendError, setSendError] = useState('')
   const [availablePlots, setAvailablePlots] = useState([])
 
   useEffect(() => {
@@ -45,19 +47,23 @@ export default function EnquiryForm({
 
   const validate = () => {
     const errs = {}
-    if (!form.name.trim() || form.name.trim().length < 2) {
+    if (!isName(form.name)) {
       errs.name = 'Please provide your full name.'
     }
-    const cleanPhone = form.phone.replace(/[\s+-]/g, '')
-    if (!cleanPhone || cleanPhone.length < 10) {
+    if (!isPhone(form.phone)) {
       errs.phone = 'Please provide a valid 10-digit mobile number.'
+    }
+    if (form.email.trim() && !isEmail(form.email)) {
+      errs.email = 'Please enter a valid email address.'
     }
     setErrors(errs)
     return Object.keys(errs).length === 0
   }
 
   const handleChange = (field) => (e) => {
-    setForm({ ...form, [field]: e.target.value })
+    setForm({ ...form, [field]: field === 'phone' ? phoneInput(e.target.value) : e.target.value })
+    setSendError('')
+    setSent(false)
     if (errors[field]) {
       setErrors({ ...errors, [field]: null })
     }
@@ -82,16 +88,11 @@ export default function EnquiryForm({
     }
 
     // Post to enquiry endpoint to store automatically in MongoDB leads collection
-    try {
-      await fetch('/api/enquiry', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      }).catch((err) => {
-        console.warn('Enquiry POST failed:', err)
-      })
-    } catch (err) {
-      console.warn('Enquiry error:', err)
+    const refused = await sendEnquiry(payload)
+    if (refused) {
+      setSendError(refused)
+      setSubmitting(false)
+      return
     }
 
     // Also dispatch to WhatsApp to guarantee lead delivery
@@ -139,6 +140,7 @@ export default function EnquiryForm({
             <input
               required
               type="tel"
+              inputMode="numeric"
               value={form.phone}
               onChange={handleChange('phone')}
               placeholder="e.g. 98400 12345"
@@ -158,7 +160,13 @@ export default function EnquiryForm({
             value={form.email}
             onChange={handleChange('email')}
             placeholder="you@example.com"
+            aria-invalid={!!errors.email}
           />
+          {errors.email && (
+            <span className="field-error" style={{ color: '#d9534f', fontSize: '12px', marginTop: '4px', display: 'flex', alignItems: 'center', gap: '4px' }}>
+              <AlertCircle size={13} /> {errors.email}
+            </span>
+          )}
         </Field>
 
         <Field label="Interested Plot or Layout">
@@ -180,6 +188,12 @@ export default function EnquiryForm({
             placeholder="Preferred weekend date for visit, budget range, or specific questions…"
           />
         </Field>
+
+        {sendError && (
+          <p role="alert" style={{ color: '#d9534f', fontSize: '13px', margin: '0 0 10px' }}>
+            {sendError}
+          </p>
+        )}
 
         <Button type="submit" variant="primary" block size="sm" disabled={submitting}>
           <WhatsAppIcon size={18} />

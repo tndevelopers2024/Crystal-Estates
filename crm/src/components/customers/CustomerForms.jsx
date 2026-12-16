@@ -1,3 +1,4 @@
+import { amountInput, emailProblem, nameProblem, phoneInput, phoneProblem } from '../../lib/validate'
 import React, { useMemo, useState } from 'react'
 import { AlertCircle, Check, Handshake, IndianRupee, Loader2, Mail, Pencil, Phone, Plus, Trash2, UserCheck, UserX } from 'lucide-react'
 import { MANUAL_TYPES, toLocalInput, fmtDate } from './activityTypes'
@@ -264,6 +265,8 @@ export function CustomerDetailsForm({ initial = {}, isNew = !initial?.id, submit
     setExistingId(null)
     if (!values.name.trim()) return setError('Name is required.')
     if (!values.phone.trim() && !values.email.trim()) return setError('Add a phone number or email so the customer can be identified.')
+    const bad = nameProblem(values.name, 'customer name') || (isNew ? phoneProblem(values.phone) || emailProblem(values.email) : '')
+    if (bad) return setError(bad)
     if (!isDirectCustomer && !brokerId) return setError('Select a broker or mark the customer as Direct Customer (No Broker).')
     if (dealValue !== '' && dealNum === null) return setError('Enter a valid Total Amount.')
 
@@ -310,7 +313,7 @@ export function CustomerDetailsForm({ initial = {}, isNew = !initial?.id, submit
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div>
             <label htmlFor="cf-phone" className={labelCls}>Phone</label>
-            <input id="cf-phone" type="tel" inputMode="tel" className={inputCls} value={values.phone} onChange={set('phone')} placeholder="+91 98xxx xxxxx" autoComplete="tel" />
+            <input id="cf-phone" type="tel" inputMode="numeric" className={inputCls} value={values.phone} onChange={(e) => set('phone')({ target: { value: phoneInput(e.target.value) } })} placeholder="98400 12345" autoComplete="tel" />
           </div>
           <div>
             <label htmlFor="cf-email" className={labelCls}>Email</label>
@@ -634,7 +637,7 @@ export function ActivityForm({ initial, properties = [], onSubmit, onCancel }) {
       {values.type === 'payment' && (
         <div>
           <label htmlFor="af-amount" className={labelCls}>Amount (₹)</label>
-          <input id="af-amount" inputMode="decimal" className={inputCls} value={values.amount} onChange={set('amount')} />
+          <input id="af-amount" inputMode="decimal" className={inputCls} value={values.amount} onChange={(e) => set('amount')({ target: { value: amountInput(e.target.value) } })} />
           <p className="mt-1 text-[11px] text-slate-500">For notes only — record real payments from the lead or Payments page so they count in totals.</p>
         </div>
       )}
